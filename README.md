@@ -200,6 +200,29 @@ Contributions are welcome. If you add roles, descriptors, lifecycle behavior, or
 
 This project is licensed under the GNU GPLv3 License. See [LICENSE](LICENSE).
 
+## Adaptive USB Sessions
+
+Activation selects a strategy from the actual USB controller and kernel capabilities,
+not the phone's brand. This follows TapDucky's Qualcomm `msm_hsusb`, MediaTek
+shared-gadget, and capability-verified Exynos/DWC3 paths.
+
+- Save Android's USB baseline durably before changing ConfigFS.
+- Validate HID descriptor bytes and discover device nodes from each function's allocation.
+- Preserve Android's stock functions and USB identity on shared-gadget controllers.
+- Restore and verify the baseline before reporting a session disarmed.
+- Keep failed recovery metadata for retry; never replay a previous boot's bindings.
+- Refuse ambiguous controller ownership instead of unbinding another app's gadget.
+
+Kernel gadget support, root permissions, available endpoints, and vendor USB HAL
+behavior still determine compatibility. This does not guarantee every rooted phone.
+On shared controllers, custom VID/PID settings do not replace Android's stock identity.
+Disarm older builds before upgrading. An active legacy session without a recovery
+journal is not automatically rewritten; restore Android USB or reboot first.
+Empty and bidirectional CTAP profiles require the separate-gadget path.
+
+Native regression tests: run `./gradlew :app:testDebugUnitTest` from `android/`.
+These checks do not replace physical host-side keyboard/mouse testing.
+
 ## Support
 
 If you encounter issues or have device compatibility notes, open an issue on the GitHub repository.

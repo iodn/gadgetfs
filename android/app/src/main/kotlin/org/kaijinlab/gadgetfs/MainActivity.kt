@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
 
     private lateinit var logBus: LogBus
     private lateinit var manager: GadgetManager
+    private lateinit var prefs: Prefs
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -23,6 +24,7 @@ class MainActivity : FlutterActivity() {
         val backend = BackendHolder.get(applicationContext)
         logBus = backend.logBus
         manager = backend.manager
+        prefs = Prefs(applicationContext)
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
 
@@ -38,15 +40,15 @@ class MainActivity : FlutterActivity() {
                     val map = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
                     runAsync(result) {
                         manager.activate(map)
-	                    null
+                        null
                     }
                 }
-	            "deactivate" -> runAsync(result) {
-	                manager.deactivate(); null
-	            }
-	            "panicStop" -> runAsync(result) {
-	                manager.panicStop(); null
-	            }
+                "deactivate" -> runAsync(result) {
+                    manager.deactivate(); null
+                }
+                "panicStop" -> runAsync(result) {
+                    manager.panicStop(); null
+                }
                 "testMouseMove" -> {
                     val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
                     val dx = (args["dx"] as? Number)?.toInt() ?: 8
@@ -55,21 +57,48 @@ class MainActivity : FlutterActivity() {
                     val buttons = (args["buttons"] as? Number)?.toInt() ?: 0
                     runAsync(result) {
                         manager.testMouseMove(dx, dy, wheel, buttons)
-	                    null
+                        null
                     }
                 }
                 "testKeyboardKey" -> {
                     val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
-	                // Dart sends: {'label': '<key>'}
-	                val key = args["label"]?.toString() ?: args["key"]?.toString() ?: "A"
+                    // Dart sends: {'label': '<key>'}
+                    val key = args["label"]?.toString() ?: args["key"]?.toString() ?: "A"
                     runAsync(result) {
                         manager.testKeyboardKey(key)
-	                    null
+                        null
                     }
                 }
-	            "testCtrlAltDel" -> runAsync(result) {
-	                manager.testCtrlAltDel(); null
-	            }
+                "testCtrlAltDel" -> runAsync(result) {
+                    manager.testCtrlAltDel(); null
+                }
+                "addFunction" -> {
+                    val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
+                    val gadgetDir = args["gadgetDir"]?.toString() ?: ""
+                    val functionType = args["functionType"]?.toString() ?: ""
+                    runAsync(result) { manager.addFunction(gadgetDir, functionType) }
+                }
+                "removeFunction" -> {
+                    val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
+                    val gadgetDir = args["gadgetDir"]?.toString() ?: ""
+                    val functionName = args["functionName"]?.toString() ?: ""
+                    runAsync(result) { manager.removeFunction(gadgetDir, functionName) }
+                }
+                "setBootProfile" -> {
+                    val map = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+                    // Serialize the map to JSON for BootReceiver
+                    val json = org.json.JSONObject(map as Map<String, Any?>).toString()
+                    runAsync(result) {
+                        prefs.bootProfileJson = json
+                        prefs.bootAttemptCount = 0 // Reset counter on explicit user action
+                        true
+                    }
+                }
+                "clearBootProfile" -> runAsync(result) {
+                    prefs.bootProfileJson = null
+                    prefs.bootAttemptCount = 0
+                    true
+                }
                 else -> result.notImplemented()
             }
         }
@@ -89,6 +118,7 @@ class MainActivity : FlutterActivity() {
         EventChannel(messenger, CHANNEL_STATUS).setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 manager.attachStatusSink(events)
+                executor.execute { manager.refreshAndEmitStatus(restoreFromPrefs = false) }
             }
 
             override fun onCancel(arguments: Any?) {

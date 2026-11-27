@@ -21,11 +21,12 @@ class GadgetManager(
     private val main = Handler(Looper.getMainLooper())
     private val root = RootShell(log)
     private val prefs = Prefs(context)
+    private val usbSession = UsbSession.create(context, root)
+    private var startupRecoveryChecked = false
     private val udcNameRegex = Regex("^[A-Za-z0-9._-]+$")
 
-    // Persistent writer FD semantics (RootShell uses FD 3/4 internally)
+    // Batch descriptors exist only in timeout-bounded child shells.
     private val HID_KBD_FD = 3
-    private val HID_MOUSE_FD = 4
 
     /**
      * Keyboard timing: we must hold a key "down" long enough that the host polling interval
@@ -70,9 +71,6 @@ class GadgetManager(
     )
     private val sinkRef = AtomicReference<EventChannel.EventSink?>(null)
 
-    init {
-        refreshAndEmitStatus(restoreFromPrefs = true)
-    }
 
     fun attachStatusSink(sink: EventChannel.EventSink) {
         sinkRef.set(sink)
@@ -93,6 +91,7 @@ class GadgetManager(
         return refreshAndEmitStatus(restoreFromPrefs = false)
     }
 
+    @Synchronized
     fun refreshAndEmitStatus(restoreFromPrefs: Boolean): Status {
         val current = statusRef.get()
         val rootOk = checkRoot()
@@ -104,22 +103,40 @@ class GadgetManager(
         var activeId = current.activeProfileId
         var msg = current.message
 
-        if (restoreFromPrefs && state != "ACTIVE") {
-            val savedId = prefs.activeProfileId
-            val savedDir = prefs.activeGadgetDir
-            if (!savedId.isNullOrBlank() && !savedDir.isNullOrBlank() && rootOk) {
-                val stillActive = isGadgetDirBound(savedDir)
-                if (stillActive) {
-                    state = "ACTIVE"
-                    activeId = savedId
-                    msg = null
-                    log.log("gadget", "Restored active state for profile=$savedId")
-
-                    // Best-effort: re-open persistent HID writers after process restart.
-                    reopenHidWritersFromPrefsBestEffort()
-                } else {
+        val recover = restoreFromPrefs || !startupRecoveryChecked
+        if (rootOk) {
+            startupRecoveryChecked = true
+            try {
+                if (recover && usbSession.pending) {
+                    usbSession.disarm()
                     prefs.clearActive()
+                    prefs.clearUsbSnapshot()
+                    stopForeground()
+                    state = "IDLE"
+                    activeId = null
+                    msg = "Session disarmed."
+                } else if (state == "ACTIVE") {
+                    val (record, endpoints) = usbSession.resume()
+                    prefs.setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
+                } else if (usbSession.pending) {
+                    state = "ERROR"
+                    msg = msg ?: "USB recovery is pending. Disarm to retry."
+                } else if (recover && !prefs.activeGadgetDir.isNullOrBlank()) {
+                    val oldDir = prefs.activeGadgetDir!!
+                    // Shared-gadget paths are only cached hints; the journal owns recovery.
+                    val exists = oldDir.matches(Regex("gadgetfs_[A-Za-z0-9._-]+")) &&
+                        root.exec("test -d /config/usb_gadget/" + oldDir +
+                            " || test -d /sys/kernel/config/usb_gadget/" + oldDir, timeoutSec = 5).ok
+                    check(!exists) { "An older USB session has no recovery journal. Restore Android USB before switching." }
+                    prefs.clearActive()
+                    prefs.clearUsbSnapshot()
+                    state = "IDLE"
+                    activeId = null
                 }
+            } catch (failure: Throwable) {
+                state = "ERROR"
+                msg = failure.message ?: "USB recovery could not be verified."
+                log.logError("usb", msg)
             }
         }
 
@@ -173,122 +190,74 @@ class GadgetManager(
         return emptyList()
     }
 
+    @Synchronized
     fun activate(profileMap: Map<*, *>) {
+        if (!startupRecoveryChecked) refreshAndEmitStatus(restoreFromPrefs = true)
         val profile = parseProfile(profileMap)
-        if (!checkRoot()) {
-            setError("Root not available (su denied).")
+        if (!checkRoot() || !checkSupport()) {
+            setError("Root or ConfigFS USB gadget support is unavailable.")
             return
         }
-        if (!checkSupport()) {
-            setError("USB gadget support not detected (configfs/UDC missing).")
-            return
+        try {
+            if (usbSession.pending || prefs.activeGadgetDir != null) {
+                deactivate()
+                check(!usbSession.pending && prefs.activeGadgetDir == null) {
+                    "Finish USB recovery before changing profiles."
+                }
+            }
+            setState("ACTIVATING", profile.id, "Preparing USB session...")
+            val (record, endpoints) = usbSession.arm(profile)
+            prefs.setActive(profile.id, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
+            startForeground("USB gadget active: " + profile.name)
+            setState("ACTIVE", profile.id,
+                if (record.shared) "Shared Android USB gadget; stock USB identity preserved." else null)
+            log.log("usb", "Armed " + record.controller + " using " +
+                (if (record.shared) "shared stock functions" else "a separate gadget"))
+        } catch (failure: Throwable) {
+            setError(failure.message ?: "USB setup failed.")
         }
-
-        setState("ACTIVATING", profile.id, "Creating gadget…")
-        val snap = captureUsbSnapshot()
-        prefs.setUsbSnapshot(
-            sysUsbConfig = snap.sysUsbConfig,
-            sysUsbState = snap.sysUsbState,
-            sysUsbConfigfs = snap.sysUsbConfigfs,
-            persistSysUsbConfig = snap.persistSysUsbConfig,
-            boundGadgets = snap.boundGadgetsRaw,
-        )
-
-        val gadgetDir = "gadgetfs_${profile.id.take(12).lowercase(Locale.US)}"
-        val script = Configfs.buildCreateAndBindScript(profile, gadgetDir)
-        val r = root.exec(script, timeoutSec = 30)
-        if (!r.ok) {
-            log.logError("gadget", "Activation failed; attempting USB restore")
-            restoreUsbSnapshotBestEffort(reason = "activation_failed")
-            prefs.clearUsbSnapshot()
-            setError("Activation failed (exit=${r.exitCode}). ${r.stderr.trim().ifEmpty { r.stdout.trim() }}")
-            return
-        }
-
-        val kbdDev = when (profile.roleType.lowercase(Locale.US)) {
-            "mouse" -> null
-            "keyboard" -> "/dev/hidg0"
-            else -> "/dev/hidg0" // composite: hidg0 is keyboard
-        }
-        val mouseDev = when (profile.roleType.lowercase(Locale.US)) {
-            "mouse" -> "/dev/hidg0"
-            "keyboard" -> null
-            else -> "/dev/hidg1" // composite: hidg1 is mouse
-        }
-
-        prefs.setActive(profile.id, profile.roleType, gadgetDir, kbdDev, mouseDev)
-        startForeground("USB gadget active: ${profile.name}")
-
-        // Critical: open persistent writers (FD 3/4) in the long-lived root session.
-        openHidWritersBestEffort(kbdDev, mouseDev)
-
-        setState("ACTIVE", profile.id, null)
-        log.log("gadget", "Active profile: ${profile.id} (${profile.roleType})")
     }
 
+    @Synchronized
     fun deactivate() {
         val current = statusRef.get()
-        if (current.state == "IDLE") return
-        if (current.state == "ACTIVATING") return
-
-        setState("ACTIVATING", current.activeProfileId, "Deactivating…")
-
+        setState("ACTIVATING", current.activeProfileId, "Disarming session...")
         try {
-            // Keep writers open while releasing keys.
+            val (record, endpoints) = usbSession.resume()
+            prefs.setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
             releaseAllKeysBestEffort()
         } catch (_: Throwable) {
+            // Recovery must still run if the session no longer owns a usable HID endpoint.
         }
-
-        // Now close persistent writers before unbinding (best-effort).
-        closeHidWritersBestEffort()
-
-        val gadgetDir = prefs.activeGadgetDir
-        if (!gadgetDir.isNullOrBlank()) {
-            root.exec(Configfs.buildUnbindAndCleanupScript(gadgetDir), timeoutSec = 20)
-        } else {
-            root.exec(Configfs.buildPanicStopScript(), timeoutSec = 20)
+        try {
+            check(usbSession.pending || prefs.activeGadgetDir == null) {
+                "This older session has no recovery journal. Restore Android USB before switching."
+            }
+            usbSession.disarm()
+            prefs.clearActive()
+            prefs.clearUsbSnapshot()
+            stopForeground()
+            setState("IDLE", null, "Session disarmed.")
+            log.log("usb", "Session disarmed and Android USB layout verified")
+        } catch (failure: Throwable) {
+            setError(failure.message ?: "USB recovery is pending. Disarm to retry.")
         }
-
-        stopForeground()
-        restoreUsbSnapshotBestEffort(reason = "deactivate")
-        prefs.clearActive()
-        prefs.clearUsbSnapshot()
-
-        setState("IDLE", null, null)
-        log.log("gadget", "Deactivated")
     }
 
+    @Synchronized
     fun panicStop() {
-        setState("ACTIVATING", null, "Panic stop…")
-
-        try {
-            // Keep writers open while releasing keys.
-            releaseAllKeysBestEffort()
-        } catch (_: Throwable) {
-        }
-
-        // Close persistent writers best-effort.
-        closeHidWritersBestEffort()
-
-        val gadgetDir = prefs.activeGadgetDir
-        if (!gadgetDir.isNullOrBlank()) {
-            root.exec(Configfs.buildUnbindAndCleanupScript(gadgetDir), timeoutSec = 20)
-        } else {
-            root.exec(Configfs.buildPanicStopScript(), timeoutSec = 20)
-        }
-
-        stopForeground()
-        restoreUsbSnapshotBestEffort(reason = "panic_stop")
-        prefs.clearActive()
-        prefs.clearUsbSnapshot()
-
-        setState("IDLE", null, null)
-        log.log("gadget", "Panic stop complete")
+        // Only recover this app's session; never globally unbind Android or other apps.
+        deactivate()
     }
 
+    @Synchronized
     fun testMouseMove(dx: Int, dy: Int, wheel: Int, buttons: Int) {
         val current = statusRef.get()
         if (current.state != "ACTIVE") throw IllegalStateException("Gadget is not active")
+        val roleType = prefs.activeRoleType ?: "mouse"
+        if (roleType.lowercase(Locale.US) !in setOf("mouse", "composite")) {
+            throw IllegalStateException("Active role '$roleType' does not support mouse HID reports")
+        }
         val path = prefs.activeMouseDev ?: throw IllegalStateException("Mouse HID device not available")
 
         val report = byteArrayOf(
@@ -311,9 +280,14 @@ class GadgetManager(
      * - If keyLabel resolves to a known key -> send one tap.
      * - Else -> treat as text, type it (with chunking).
      */
+    @Synchronized
     fun testKeyboardKey(keyLabel: String) {
         val current = statusRef.get()
         if (current.state != "ACTIVE") throw IllegalStateException("Gadget is not active")
+        val roleType = prefs.activeRoleType ?: "keyboard"
+        if (roleType.lowercase(Locale.US) !in setOf("keyboard", "composite")) {
+            throw IllegalStateException("Active role '$roleType' does not support keyboard HID reports")
+        }
         val path = prefs.activeKeyboardDev ?: throw IllegalStateException("Keyboard HID device not available")
 
         val trimmed = keyLabel.trimEnd('\r')
@@ -333,9 +307,14 @@ class GadgetManager(
         log.log("test", "Keyboard text(len=${trimmed.length}) \"$preview\"")
     }
 
+    @Synchronized
     fun testCtrlAltDel() {
         val current = statusRef.get()
         if (current.state != "ACTIVE") throw IllegalStateException("Gadget is not active")
+        val roleType = prefs.activeRoleType ?: "keyboard"
+        if (roleType.lowercase(Locale.US) !in setOf("keyboard", "composite")) {
+            throw IllegalStateException("Active role '$roleType' does not support keyboard HID reports")
+        }
         val path = prefs.activeKeyboardDev ?: throw IllegalStateException("Keyboard HID device not available")
 
         val mods = 0x01 or 0x04 // left-ctrl + left-alt
@@ -344,37 +323,14 @@ class GadgetManager(
         log.log("test", "Ctrl+Alt+Del sent")
     }
 
-    private fun openHidWritersBestEffort(kbdDev: String?, mouseDev: String?) {
-        try {
-            val rr = root.openHidWriters(kbdDev, mouseDev, timeoutSec = 6)
-            if (rr.ok) {
-                log.log(
-                    "hid",
-                    "Persistent HID writers ready: kbd=${root.isKeyboardWriterReady()} mouse=${root.isMouseWriterReady()}"
-                )
-            } else {
-                log.logError(
-                    "hid",
-                    "Failed to open persistent HID writers (exit=${rr.exitCode}). Falling back to per-write opens."
-                )
-            }
-        } catch (t: Throwable) {
-            log.logError("hid", "openHidWriters failed: ${t.message}")
-        }
+    fun addFunction(gadgetDir: String, functionType: String): Boolean {
+        log.logError("usb", "Live USB function edits are disabled. Change the profile and re-arm.")
+        return false
     }
 
-    private fun reopenHidWritersFromPrefsBestEffort() {
-        val kbdDev = prefs.activeKeyboardDev
-        val mouseDev = prefs.activeMouseDev
-        if (kbdDev.isNullOrBlank() && mouseDev.isNullOrBlank()) return
-        openHidWritersBestEffort(kbdDev, mouseDev)
-    }
-
-    private fun closeHidWritersBestEffort() {
-        try {
-            root.closeHidWriters(timeoutSec = 4)
-        } catch (_: Throwable) {
-        }
+    fun removeFunction(gadgetDir: String, functionName: String): Boolean {
+        log.logError("usb", "Live USB function edits are disabled. Change the profile and re-arm.")
+        return false
     }
 
     private fun parseProfile(map: Map<*, *>): Configfs.ParsedProfile {
@@ -412,6 +368,17 @@ class GadgetManager(
         )
         val maxPower = intHexOrDec("maxPowerMa", 250)
 
+        // Derive USB device class for roles that need non-zero values (IAD-based composite for serial/uvc)
+        val (devClass, devSubClass, devProtocol) = when (roleType.lowercase(Locale.US)) {
+            "serial", "uvc" -> Triple(0xEF, 0x02, 0x01)
+            else -> Triple(0, 0, 0)
+        }
+
+        // Overridable from profile JSON if explicitly set
+        val bDeviceClass = intHexOrDec("bDeviceClass", devClass)
+        val bDeviceSubClass = intHexOrDec("bDeviceSubClass", devSubClass)
+        val bDeviceProtocol = intHexOrDec("bDeviceProtocol", devProtocol)
+
         return Configfs.ParsedProfile(
             id = id,
             name = name,
@@ -422,6 +389,9 @@ class GadgetManager(
             vendorId = vendorId,
             productId = productId,
             maxPowerMa = maxPower,
+            bDeviceClass = bDeviceClass,
+            bDeviceSubClass = bDeviceSubClass,
+            bDeviceProtocol = bDeviceProtocol,
         )
     }
 
@@ -506,13 +476,11 @@ class GadgetManager(
 
     /**
      * Writes multiple HID keyboard reports in a single root exec.
-     * With the persistent session, FD 3 may already be open (fast path).
-     * If FD 3 is not open in the child shell, we open it locally for this call.
+     * The bounded child process owns its descriptor so a stalled host cannot retain it.
      */
     private fun writeKeyboardReportsWithDelays(path: String, reports: List<ByteArray>, delaysUs: List<Int>) {
         if (reports.isEmpty()) return
 
-        val useDirect = root.isKeyboardWriterReady()
 
         val usleepSnippet = """
           USLP=""
@@ -528,14 +496,14 @@ class GadgetManager(
         fun toHexEsc(bytes: ByteArray): String {
             return bytes.joinToString(separator = "") { b ->
                 val v = b.toInt() and 0xFF
-                String.format(Locale.US, "\\x%02x", v)
+                String.format(Locale.US, "\\%03o", v)
             }
         }
 
         val writes = StringBuilder()
         for (i in reports.indices) {
             val hex = toHexEsc(reports[i])
-            writes.append("printf '%b' '").append(hex).append("' >&").append(HID_KBD_FD).append("\n")
+            writes.append("printf '").append(hex).append("' >&").append(HID_KBD_FD).append("\n")
             if (i != reports.lastIndex) {
                 val d = delaysUs.getOrNull(i) ?: 0
                 if (d > 0) {
@@ -552,12 +520,13 @@ class GadgetManager(
             }
         }
 
-        val openLocal = if (useDirect) "" else "exec $HID_KBD_FD> \"${'$'}P\""
-        val closeLocal = if (useDirect) "" else "(exec $HID_KBD_FD>&-) 2>/dev/null || true"
+        val openLocal = "exec $HID_KBD_FD> \"${'$'}P\""
+        val closeLocal = "exec $HID_KBD_FD>&-"
 
         val script = """
           set -e
           P=${shQuote(path)}
+          test -c "${'$'}P"
           $usleepSnippet
           $openLocal
 
@@ -566,7 +535,7 @@ class GadgetManager(
           $closeLocal
         """.trimIndent()
 
-        val r = if (useDirect) root.execDirect(script, timeoutSec = 8) else root.exec(script, timeoutSec = 8)
+        val r = root.exec("timeout 4 sh -c " + shQuote(script), timeoutSec = 6)
         if (!r.ok) {
           val detail = r.stderr.trim().ifEmpty { r.stdout.trim() }
           throw IllegalStateException(
@@ -576,31 +545,12 @@ class GadgetManager(
         }
     }
 
-    /**
-     * Mouse report write:
-     * - Fast path: persistent FD 4 (no exec, no markers, no open/close)
-     * - Fallback: one-shot redirection to path
-     */
+    /** Bound writes so disconnecting the host cannot stall disarm indefinitely. */
     private fun writeMouseReport(path: String, bytes: ByteArray) {
-        if (root.isMouseWriterReady()) {
-            try {
-                root.writeMouseFast(bytes)
-                return
-            } catch (t: Throwable) {
-                log.logError("hid", "Mouse fast-writer failed; fallback to slow path: ${t.message}")
-            }
-        }
-
-        // Slow fallback: open/write/close within one exec
-        val hexEsc = bytes.joinToString(separator = "") { b ->
-            val v = b.toInt() and 0xFF
-            String.format(Locale.US, "\\x%02x", v)
-        }
-        val script = "printf '%b' '$hexEsc' > ${shQuote(path)}"
-        val r = root.exec(script, timeoutSec = 5)
-        if (!r.ok) {
-            throw IllegalStateException("Failed to write HID report to $path (exit=${r.exitCode})")
-        }
+        val octal = bytes.joinToString("") { String.format(Locale.US, "\\%03o", it.toInt() and 0xff) }
+        val command = "test -c " + shQuote(path) + " && printf '" + octal + "' > " + shQuote(path)
+        val result = root.exec("timeout 2 sh -c " + shQuote(command), timeoutSec = 4)
+        check(result.ok) { "HID report write failed or the USB host stopped reading." }
     }
 
     private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
@@ -628,17 +578,6 @@ class GadgetManager(
 
         val mounted = root.exec(script, timeoutSec = 10)
         return mounted.ok
-    }
-
-    private fun isGadgetDirBound(gadgetDir: String): Boolean {
-        val safe = gadgetDir.replace("\"", "").replace("'", "")
-        val script = """
-            CFGBASE=/config/usb_gadget
-            [ -d "$${'$'}CFGBASE" ] || CFGBASE=/sys/kernel/config/usb_gadget
-            test -f "$${'$'}CFGBASE/$safe/UDC" && test -s "$${'$'}CFGBASE/$safe/UDC"
-        """.trimIndent()
-        val r = root.exec(script, timeoutSec = 5)
-        return r.ok
     }
 
     private fun startForeground(title: String) {
@@ -674,164 +613,6 @@ class GadgetManager(
         log.logError("gadget", message)
     }
 
-    private data class UsbSnapshot(
-        val sysUsbConfig: String?,
-        val sysUsbState: String?,
-        val sysUsbConfigfs: String?,
-        val persistSysUsbConfig: String?,
-        val boundGadgetsRaw: String?,
-    )
-
-    private fun captureUsbSnapshot(): UsbSnapshot {
-        fun getProp(name: String): String? {
-            val r = root.exec("getprop $name 2>/dev/null || true", timeoutSec = 5)
-            val v = r.stdout.lineSequence().firstOrNull()?.trim()?.trim('\r')
-            return v?.takeIf { it.isNotBlank() }
-        }
-
-        val bound = root.exec(buildListBoundGadgetsScript(), timeoutSec = 8).stdout
-            .lineSequence()
-            .map { it.trim().trim('\r') }
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-            .ifBlank { null }
-
-        val snap = UsbSnapshot(
-            sysUsbConfig = getProp("sys.usb.config"),
-            sysUsbState = getProp("sys.usb.state"),
-            sysUsbConfigfs = getProp("sys.usb.configfs"),
-            persistSysUsbConfig = getProp("persist.sys.usb.config"),
-            boundGadgetsRaw = bound,
-        )
-
-        log.log(
-            "usb",
-            "Snapshot sys.usb.config=${snap.sysUsbConfig ?: "?"} sys.usb.state=${snap.sysUsbState ?: "?"} " +
-                "sys.usb.configfs=${snap.sysUsbConfigfs ?: "?"} persist.sys.usb.config=${snap.persistSysUsbConfig ?: "?"} " +
-                "bound=${if (snap.boundGadgetsRaw.isNullOrBlank()) "none" else "yes"}"
-        )
-        return snap
-    }
-
-    private fun buildListBoundGadgetsScript(): String {
-        return """
-            CFGBASE="/config/usb_gadget"
-            if [ ! -d "$${'$'}CFGBASE" ]; then
-              CFGBASE="/sys/kernel/config/usb_gadget"
-            fi
-            if [ ! -d "$${'$'}CFGBASE" ]; then
-              exit 0
-            fi
-            for g in "$${'$'}CFGBASE"/*; do
-              [ -d "$${'$'}g" ] || continue
-              if [ -f "$${'$'}g/UDC" ]; then
-                udc=$${'$'}(cat "$${'$'}g/UDC" 2>/dev/null | tr -d '\r')
-                if [ -n "$${'$'}udc" ]; then
-                  echo "$${'$'}(basename "$${'$'}g"):$${'$'}udc"
-                fi
-              fi
-            done
-            exit 0
-        """.trimIndent()
-    }
-
-    private fun restoreUsbSnapshotBestEffort(reason: String) {
-        val prevConfig = prefs.prevSysUsbConfig?.trim()?.takeIf { it.isNotEmpty() }
-        val prevConfigfs = prefs.prevSysUsbConfigfs?.trim()?.takeIf { it.isNotEmpty() }
-        val prevPersist = prefs.prevPersistSysUsbConfig?.trim()?.takeIf { it.isNotEmpty() }
-        val prevBound = prefs.prevBoundGadgets?.trim()?.takeIf { it.isNotEmpty() }
-
-        if (prevConfig == null && prevConfigfs == null && prevPersist == null && prevBound == null) {
-            log.log("usb", "No snapshot to restore ($reason)")
-            return
-        }
-
-        log.log("usb", "Restoring USB snapshot ($reason) prevConfig=${prevConfig ?: "?"}")
-        val script = buildRestoreUsbScript(prevConfig, prevConfigfs, prevPersist, prevBound)
-        val r = root.exec(script, timeoutSec = 20)
-        if (!r.ok) {
-            log.logError("usb", "USB restore script returned exit=${r.exitCode}")
-        } else {
-            log.log("usb", "USB restore script completed")
-        }
-    }
-
-    private fun buildRestoreUsbScript(
-        prevConfig: String?,
-        prevConfigfs: String?,
-        prevPersist: String?,
-        prevBoundRaw: String?
-    ): String {
-        val cfg = prevConfig ?: ""
-        val cfgfs = prevConfigfs ?: ""
-        val pcfg = prevPersist ?: ""
-
-        val boundLines = (prevBoundRaw ?: "")
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-
-        val rebindBlock = if (boundLines.isNotEmpty()) {
-            val entries = boundLines.joinToString("\n") { it }
-            """
-            CFGBASE="/config/usb_gadget"
-            if [ ! -d "$${'$'}CFGBASE" ]; then
-              CFGBASE="/sys/kernel/config/usb_gadget"
-            fi
-            if [ -d "$${'$'}CFGBASE" ]; then
-              while IFS= read -r line; do
-                g=$${'$'}(echo "$${'$'}line" | cut -d: -f1)
-                u=$${'$'}(echo "$${'$'}line" | cut -d: -f2-)
-                if [ -n "$${'$'}g" ] && [ -n "$${'$'}u" ] && [ -f "$${'$'}CFGBASE/$${'$'}g/UDC" ]; then
-                  (echo "$${'$'}u" > "$${'$'}CFGBASE/$${'$'}g/UDC") 2>/dev/null || true
-                fi
-              done <<'EOF_BOUND'
-            $entries
-            EOF_BOUND
-            fi
-            """.trimIndent()
-        } else {
-            "true"
-        }
-
-        return """
-            set -e
-
-            PREV_CFG=${shQuote(cfg)}
-            PREV_CFGFS=${shQuote(cfgfs)}
-            PREV_PERSIST=${shQuote(pcfg)}
-
-            if [ -n "$${'$'}PREV_CFGFS" ]; then
-              setprop sys.usb.configfs "$${'$'}PREV_CFGFS" 2>/dev/null || true
-            fi
-
-            if [ -n "$${'$'}PREV_PERSIST" ]; then
-              setprop persist.sys.usb.config "$${'$'}PREV_PERSIST" 2>/dev/null || true
-            fi
-
-            if [ -n "$${'$'}PREV_CFG" ]; then
-              setprop sys.usb.config none 2>/dev/null || true
-              sleep 0.1
-              setprop sys.usb.config "$${'$'}PREV_CFG" 2>/dev/null || true
-
-              i=0
-              while [ $${'$'}i -lt 80 ]; do
-                cur=$${'$'}(getprop sys.usb.state 2>/dev/null | tr -d '\r')
-                if [ "$${'$'}cur" = "$${'$'}PREV_CFG" ]; then
-                  break
-                fi
-                sleep 0.1
-                i=$${'$'}((i+1))
-              done
-            fi
-
-            $rebindBlock
-
-            exit 0
-        """.trimIndent()
-    }
-
     /* ---- Kernel config diagnostics (unchanged) ---- */
 
     private fun kernelVersionBase(unameR: String): String {
@@ -861,8 +642,8 @@ class GadgetManager(
             fi
 
             CFG="/boot/config-`uname -r 2>/dev/null`"
-            if [ -r "$${'$'}CFG" ]; then
-              cat "$${'$'}CFG" 2>/dev/null \
+            if [ -r "${'$'}CFG" ]; then
+              cat "${'$'}CFG" 2>/dev/null \
                 | grep -i configfs \
                 | sed 's/^# //; s/ is not set/=NOT_SET/' || true
               exit 0

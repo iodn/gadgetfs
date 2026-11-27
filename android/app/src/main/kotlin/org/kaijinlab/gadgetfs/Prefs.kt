@@ -112,6 +112,18 @@ class Prefs(context: Context) {
       .apply()
   }
 
+  var bootProfileJson: String?
+    get() = sp.getString(KEY_BOOT_PROFILE_JSON, null)
+    set(value) {
+      sp.edit().putString(KEY_BOOT_PROFILE_JSON, value).apply()
+    }
+
+  var bootAttemptCount: Int
+    get() = sp.getInt(KEY_BOOT_ATTEMPT_COUNT, 0)
+    set(value) {
+      sp.edit().putInt(KEY_BOOT_ATTEMPT_COUNT, value).apply()
+    }
+
   companion object {
     private const val NAME = "gadgetfs_prefs"
 
@@ -126,5 +138,8 @@ class Prefs(context: Context) {
     private const val KEY_PREV_SYS_USB_CONFIGFS = "prev_sys_usb_configfs"
     private const val KEY_PREV_PERSIST_SYS_USB_CONFIG = "prev_persist_sys_usb_config"
     private const val KEY_PREV_BOUND_GADGETS = "prev_bound_gadgets"
+
+    private const val KEY_BOOT_PROFILE_JSON = "boot_profile_json"
+    private const val KEY_BOOT_ATTEMPT_COUNT = "boot_attempt_count"
   }
 }
