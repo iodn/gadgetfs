@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'router.dart';
 import '../shared/theme.dart';
+import '../shared/dynamic_color_scheme.dart';
 import 'theme_mode_provider.dart';
 import 'dynamic_color_provider.dart';
 import '../features/settings/update_navigation.dart';
@@ -18,9 +19,9 @@ class GadgetFsApp extends ConsumerWidget {
     final useDynamic = ref.watch(dynamicColorsProvider);
 
     return DynamicColorBuilder(
-      builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
-        final light = useDynamic ? lightDynamic : null;
-        final dark = useDynamic ? darkDynamic : null;
+      builder: (lightDynamic, darkDynamic) {
+        final light = useDynamic ? toFlutterColorScheme(lightDynamic) : null;
+        final dark = useDynamic ? toFlutterColorScheme(darkDynamic) : null;
         return UpdateNavigation(
           onOpen: () => router.go('/settings/updates'),
           child: MaterialApp.router(
