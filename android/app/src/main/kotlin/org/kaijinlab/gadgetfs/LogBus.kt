@@ -11,19 +11,20 @@ class LogBus(
     private val maxLines: Int = 2000,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val sdf = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US)
 
-    private val lines = ArrayDeque<String>(maxLines)
+    private val lines = ArrayDeque<Map<String, String>>(maxLines)
 
     @Volatile
     private var sink: EventChannel.EventSink? = null
 
     fun attach(events: EventChannel.EventSink) {
-        sink = events
-        // Emit buffered lines on the main thread.
-        val snapshot = synchronized(lines) { lines.toList() }
-        main.post {
-            snapshot.forEach { events.success(it) }
+        synchronized(lines) {
+            sink = events
+            val snapshot = lines.toList()
+            main.post {
+                if (sink === events) snapshot.forEach { events.success(it) }
+            }
         }
     }
 
@@ -32,20 +33,28 @@ class LogBus(
     }
 
     fun log(tag: String, msg: String) {
-        val line = "${sdf.format(Date())} [$tag] $msg"
+        append(tag, msg, "I")
+    }
+
+    private fun append(tag: String, msg: String, level: String) {
         synchronized(lines) {
+            val line = mapOf(
+                "ts" to sdf.format(Date()), "tag" to tag,
+                "message" to msg, "level" to level,
+            )
             lines.addLast(line)
             while (lines.size > maxLines) {
                 lines.removeFirst()
             }
-        }
-        main.post {
-            sink?.success(line)
+            val target = sink
+            main.post {
+                if (sink === target) target?.success(line)
+            }
         }
     }
 
     fun logError(tag: String, msg: String) {
-        log("$tag/ERR", msg)
+        append(tag, msg, "E")
     }
 
     fun sleep(ms: Long) {

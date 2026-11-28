@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:path/path.dart' as p;
@@ -12,22 +11,28 @@ class UsbIdsRepository {
   static const String dbFileName = 'usbids.sqlite';
 
   Database? _db;
+  Future<Database>? _opening;
 
   String fmtVidHex(int vid) => vid.toRadixString(16).padLeft(4, '0').toUpperCase();
   String fmtPidHex(int pid) => pid.toRadixString(16).padLeft(4, '0').toUpperCase();
 
-  Future<Database> _open() async {
-    if (_db != null) return _db!;
-    final dbDir = await getDatabasesPath();
-    final dbPath = p.join(dbDir, dbFileName);
+  Future<Database> _open() {
+    if (_db != null) return Future.value(_db!);
+    return _opening ??= _openOnce();
+  }
 
-    final exists = await databaseExists(dbPath);
-    if (!exists) {
-      await _copyAssetDbTo(dbPath);
+  Future<Database> _openOnce() async {
+    try {
+      final dbDir = await getDatabasesPath();
+      final dbPath = p.join(dbDir, dbFileName);
+      if (!await databaseExists(dbPath)) {
+        await _copyAssetDbTo(dbPath);
+      }
+      _db = await openDatabase(dbPath, readOnly: true);
+      return _db!;
+    } finally {
+      _opening = null;
     }
-
-    _db = await openDatabase(dbPath, readOnly: true);
-    return _db!;
   }
 
   Future<void> _copyAssetDbTo(String dbPath) async {
@@ -38,13 +43,9 @@ class UsbIdsRepository {
     final data = await rootBundle.load(assetPath);
     final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
 
-    // Write to db path.
-    final file = File(dbPath);
-    if (await file.exists()) {
-      // If something existed but sqflite didn't recognize it, replace.
-      await file.delete();
-    }
-    await file.writeAsBytes(bytes, flush: true);
+    final staged = File('$dbPath.tmp');
+    await staged.writeAsBytes(bytes, flush: true);
+    await staged.rename(dbPath);
   }
 
   /// Search vendors by name OR by numeric VID (hex/dec).

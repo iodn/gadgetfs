@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,23 +9,22 @@ class DynamicColorsTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final useDynamic = ref.watch(dynamicColorsProvider);
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
+    final cs = Theme.of(context).colorScheme;
 
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
       leading: Icon(Icons.palette_rounded, color: cs.primary),
-      title: const Text('Use dynamic colors'),
-      subtitle: Text(
-        Platform.isAndroid
-            ? 'Match the system Material You palette on supported devices (Android 12+).'
-            : 'Dynamic colors are only available on Android 12+. Other platforms use the app palette.',
-      ),
+      title: const Text('System colors'),
       trailing: Switch.adaptive(
         value: useDynamic,
         onChanged: (v) async {
-          await ref.read(dynamicColorsProvider.notifier).setEnabled(v);
-          HapticFeedback.selectionClick();
+          try {
+            await ref.read(dynamicColorsProvider.notifier).setEnabled(v);
+            HapticFeedback.selectionClick();
+          } catch (error) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+            }
+          }
         },
       ),
     );

@@ -8,34 +8,37 @@ import 'profile_store.dart';
 final profileStoreProvider = Provider<ProfileStore>((ref) => ProfileStore());
 
 class ProfilesController extends AsyncNotifier<List<GadgetProfile>> {
+  Future<void> _pending = Future<void>.value();
+
   @override
   Future<List<GadgetProfile>> build() async {
     final store = ref.read(profileStoreProvider);
     return store.loadProfiles();
   }
 
-  Future<void> upsert(GadgetProfile profile) async {
-    // Riverpod 3: valueOrNull removed -> use value (nullable)
-    final List<GadgetProfile> current = state.value ?? await future;
-
-    final List<GadgetProfile> next = <GadgetProfile>[
+  Future<void> upsert(GadgetProfile profile) => _update(
+    (current) => <GadgetProfile>[
       for (final p in current)
         if (p.id != profile.id) p,
       profile,
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())),
+  );
 
-    state = AsyncData<List<GadgetProfile>>(next);
-    await ref.read(profileStoreProvider).saveProfiles(next);
-  }
+  Future<void> delete(String id) => _update(
+    (current) => current.where((p) => p.id != id).toList(growable: false),
+  );
 
-  Future<void> delete(String id) async {
-    final List<GadgetProfile> current = state.value ?? await future;
-
-    final List<GadgetProfile> next =
-        current.where((p) => p.id != id).toList(growable: false);
-
-    state = AsyncData<List<GadgetProfile>>(next);
-    await ref.read(profileStoreProvider).saveProfiles(next);
+  Future<void> _update(
+    List<GadgetProfile> Function(List<GadgetProfile>) transform,
+  ) {
+    final operation = _pending.then((_) async {
+      final current = state.value ?? await future;
+      final next = transform(current);
+      await ref.read(profileStoreProvider).saveProfiles(next);
+      if (ref.mounted) state = AsyncData(next);
+    });
+    _pending = operation.catchError((Object _) {});
+    return operation;
   }
 
   Future<GadgetProfile?> byId(String id) async {
@@ -50,35 +53,36 @@ class ProfilesController extends AsyncNotifier<List<GadgetProfile>> {
 
 final profilesProvider =
     AsyncNotifierProvider<ProfilesController, List<GadgetProfile>>(
-  ProfilesController.new,
-);
+      ProfilesController.new,
+    );
 
 // Riverpod 3: StateNotifierProvider is legacy (imported from legacy.dart)
 final selectedProfileIdProvider =
     StateNotifierProvider<SelectedProfileIdController, String?>(
-  (ref) => SelectedProfileIdController(ref),
-);
+      (ref) => SelectedProfileIdController(ref),
+    );
 
 class SelectedProfileIdController extends StateNotifier<String?> {
   SelectedProfileIdController(this.ref) : super(null) {
-    _init();
+    ready = _init();
   }
 
   final Ref ref;
+  late final Future<void> ready;
   static const String _key = 'selectedProfileId';
 
   Future<void> _init() async {
     final sp = await SharedPreferences.getInstance();
-    state = sp.getString(_key);
+    if (mounted) state = sp.getString(_key);
   }
 
   Future<void> setSelected(String? id) async {
-    state = id;
+    await ready;
     final sp = await SharedPreferences.getInstance();
-    if (id == null) {
-      await sp.remove(_key);
-    } else {
-      await sp.setString(_key, id);
-    }
+    final saved = id == null
+        ? await sp.remove(_key)
+        : await sp.setString(_key, id);
+    if (!saved) throw StateError('Could not save the selected profile.');
+    if (mounted) state = id;
   }
 }

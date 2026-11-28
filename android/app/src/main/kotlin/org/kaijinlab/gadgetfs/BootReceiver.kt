@@ -56,8 +56,8 @@ class BootReceiver : BroadcastReceiver() {
             val parsed = parseBootProfile(profile)
             val session = UsbSession.create(context.applicationContext, RootShell(LogBus()))
             // Retire previous-boot metadata before taking the current Android baseline.
-            session.disarm()
-            val (record, endpoints) = session.arm(parsed)
+            session.disable()
+            val (record, endpoints) = session.enable(parsed)
             Prefs(context).setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
             prefs.edit().putInt(KEY_BOOT_ATTEMPT_COUNT, 0).apply()
             Log.i(TAG, "Boot gadget verified: ${record.gadget}")

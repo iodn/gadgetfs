@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../core/backend/gadget_backend.dart';
 import '../../core/backend/providers.dart';
 import '../../core/models/gadget_status.dart';
 import '../logs/log_buffer.dart';

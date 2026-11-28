@@ -1,16 +1,17 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String _kThemeModePrefKey = 'app_theme_mode'; // system | light | dark
 
-final themeModeProvider =
-    StateNotifierProvider<ThemeModeController, ThemeMode>((ref) {
-  return ThemeModeController();
-});
+final themeModeProvider = StateNotifierProvider<ThemeModeController, ThemeMode>(
+  (ref) {
+    return ThemeModeController();
+  },
+);
 
 class ThemeModeController extends StateNotifier<ThemeMode> {
+  bool _modified = false;
   ThemeModeController() : super(ThemeMode.system) {
     _load();
   }
@@ -19,20 +20,22 @@ class ThemeModeController extends StateNotifier<ThemeMode> {
     try {
       final sp = await SharedPreferences.getInstance();
       final raw = sp.getString(_kThemeModePrefKey);
-      state = _parse(raw);
-    } catch (_) {
-      // Ignore persistence errors; keep default ThemeMode.system.
-      state = ThemeMode.system;
-    }
+      if (mounted && !_modified) state = _parse(raw);
+    } catch (_) {}
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
+    _modified = true;
+    final previous = state;
     state = mode;
     try {
       final sp = await SharedPreferences.getInstance();
-      await sp.setString(_kThemeModePrefKey, _serialize(mode));
+      if (!await sp.setString(_kThemeModePrefKey, _serialize(mode))) {
+        throw StateError('Could not save appearance.');
+      }
     } catch (_) {
-      // Ignore persistence errors; state is already updated.
+      if (mounted) state = previous;
+      rethrow;
     }
   }
 
@@ -55,7 +58,6 @@ class ThemeModeController extends StateNotifier<ThemeMode> {
       case ThemeMode.dark:
         return 'dark';
       case ThemeMode.system:
-      default:
         return 'system';
     }
   }

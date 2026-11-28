@@ -79,7 +79,7 @@ class _ProfileEditorScreenState extends ConsumerState<ProfileEditorScreen> {
       _id = p.id;
       _name = p.name;
       _description = p.description;
-      _roleType = p.roleType;
+      _roleType = RoleTypeX.fromId(p.roleType.name);
 
       _vendorIdHex = p.vendorId.toRadixString(16).padLeft(4, '0').toUpperCase();
       _productIdHex = p.productId.toRadixString(16).padLeft(4, '0').toUpperCase();
@@ -97,7 +97,7 @@ class _ProfileEditorScreenState extends ConsumerState<ProfileEditorScreen> {
 
       _name = p.name;
       _description = p.description;
-      _roleType = p.roleType;
+      _roleType = RoleTypeX.fromId(p.roleType.name);
 
       _vendorIdHex = p.vendorId.toRadixString(16).padLeft(4, '0').toUpperCase();
       _productIdHex = p.productId.toRadixString(16).padLeft(4, '0').toUpperCase();
@@ -193,7 +193,7 @@ class _ProfileEditorScreenState extends ConsumerState<ProfileEditorScreen> {
       id: _id,
       name: _name.trim(),
       description: _description.trim(),
-      roleType: _roleType,
+      roleType: gadgetRoleTypeFromString(_roleType.name),
       vendorId: _parseHex(_vendorIdHex),
       productId: _parseHex(_productIdHex),
       manufacturer: _manufacturer.trim(),

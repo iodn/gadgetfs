@@ -2,6 +2,11 @@ enum RoleType {
   mouse,
   keyboard,
   composite,
+  ctap,
+  serial,
+  ccid,
+  uvc,
+  empty,
 }
 
 extension RoleTypeX on RoleType {
@@ -13,6 +18,16 @@ extension RoleTypeX on RoleType {
         return 'Keyboard';
       case RoleType.composite:
         return 'Composite (Keyboard + Mouse)';
+      case RoleType.ctap:
+        return 'CTAP (FIDO Authenticator)';
+      case RoleType.serial:
+        return 'Serial (CDC ACM)';
+      case RoleType.ccid:
+        return 'CCID (Smart Card)';
+      case RoleType.uvc:
+        return 'UVC (Webcam)';
+      case RoleType.empty:
+        return 'Empty (Base Gadget)';
     }
   }
 

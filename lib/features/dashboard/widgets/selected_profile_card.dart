@@ -53,7 +53,6 @@ class SelectedProfileCard extends StatelessWidget {
   }
 
   String _roleLabel(GadgetRoleType t) {
-    // Your enum does not expose `.label`, so keep a local mapping.
     switch (t) {
       case GadgetRoleType.mouse:
         return 'Mouse';
@@ -61,6 +60,16 @@ class SelectedProfileCard extends StatelessWidget {
         return 'Keyboard';
       case GadgetRoleType.composite:
         return 'Composite';
+      case GadgetRoleType.ctap:
+        return 'CTAP';
+      case GadgetRoleType.serial:
+        return 'Serial';
+      case GadgetRoleType.ccid:
+        return 'CCID';
+      case GadgetRoleType.uvc:
+        return 'UVC';
+      case GadgetRoleType.empty:
+        return 'Empty';
     }
   }
 
@@ -72,6 +81,16 @@ class SelectedProfileCard extends StatelessWidget {
         return Icons.keyboard_outlined;
       case GadgetRoleType.composite:
         return Icons.usb_outlined;
+      case GadgetRoleType.ctap:
+        return Icons.fingerprint;
+      case GadgetRoleType.serial:
+        return Icons.cable_outlined;
+      case GadgetRoleType.ccid:
+        return Icons.credit_card_outlined;
+      case GadgetRoleType.uvc:
+        return Icons.videocam_outlined;
+      case GadgetRoleType.empty:
+        return Icons.circle_outlined;
     }
   }
 

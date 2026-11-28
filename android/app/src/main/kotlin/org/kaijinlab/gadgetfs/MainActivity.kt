@@ -12,10 +12,19 @@ class MainActivity : FlutterActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private var updateChannel: UpdateChannel? = null
 
     private lateinit var logBus: LogBus
     private lateinit var manager: GadgetManager
     private lateinit var prefs: Prefs
+
+    override fun onResume() {
+        super.onResume()
+        if (::manager.isInitialized) executor.execute {
+            try { manager.refreshAndEmitStatus(restoreFromPrefs = false) }
+            catch (failure: Throwable) { logBus.logError("usb", failure.message ?: "USB refresh failed.") }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -27,6 +36,9 @@ class MainActivity : FlutterActivity() {
         prefs = Prefs(applicationContext)
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        updateChannel = UpdateChannel(this, messenger, executor) {
+            manager.getStatusSnapshot().state == "IDLE"
+        }
 
         // Methods
         MethodChannel(messenger, CHANNEL_METHODS).setMethodCallHandler { call, result ->
@@ -37,17 +49,32 @@ class MainActivity : FlutterActivity() {
                 "getStatus" -> runAsync(result) { manager.getStatusSnapshot().toMap() }
                 "getDiagnostics" -> runAsync(result) { manager.getDiagnostics() }
                 "activateProfile" -> {
+                    manager.cancelKeyboardInput()
                     val map = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
                     runAsync(result) {
                         manager.activate(map)
+                        manager.requireSessionState("ACTIVE")
                         null
                     }
                 }
-                "deactivate" -> runAsync(result) {
-                    manager.deactivate(); null
+                "deactivate", "panicStop" -> {
+                    manager.cancelKeyboardInput()
+                    runAsync(result) {
+                        manager.deactivate()
+                        manager.requireSessionState("IDLE")
+                        null
+                    }
                 }
-                "panicStop" -> runAsync(result) {
-                    manager.panicStop(); null
+                "cancelKeyboardInput" -> {
+                    manager.cancelKeyboardInput()
+                    result.success(null)
+                }
+                "testKeyboardText" -> {
+                    val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
+                    val text = args["text"] as? String ?: ""
+                    val layout = (args["layout"] as? Number)?.toInt() ?: 0
+                    val token = manager.keyboardInputToken()
+                    runAsync(result) { manager.testKeyboardText(text, layout, token); null }
                 }
                 "testMouseMove" -> {
                     val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
@@ -87,17 +114,25 @@ class MainActivity : FlutterActivity() {
                 "setBootProfile" -> {
                     val map = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
                     // Serialize the map to JSON for BootReceiver
-                    val json = org.json.JSONObject(map as Map<String, Any?>).toString()
+                    val json = org.json.JSONObject(map.entries.associate { (key, value) ->
+                        (key as? String ?: error("Invalid profile field")) to value
+                    }).toString()
                     runAsync(result) {
                         prefs.bootProfileJson = json
                         prefs.bootAttemptCount = 0 // Reset counter on explicit user action
                         true
                     }
                 }
-                "clearBootProfile" -> runAsync(result) {
-                    prefs.bootProfileJson = null
-                    prefs.bootAttemptCount = 0
-                    true
+                "clearBootProfile" -> {
+                    val id = (call.arguments as? Map<*, *>)?.get("profileId") as? String
+                    runAsync(result) {
+                        val saved = prefs.bootProfileJson
+                        if (id == null || saved == null || org.json.JSONObject(saved).optString("id") == id) {
+                            prefs.bootProfileJson = null
+                            prefs.bootAttemptCount = 0
+                        }
+                        true
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -136,6 +171,17 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.error("ERR", t.message, null) }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        updateChannel?.onNewIntent(intent)
+    }
+
+    override fun onDestroy() {
+        updateChannel?.close()
+        super.onDestroy()
     }
 
     companion object {

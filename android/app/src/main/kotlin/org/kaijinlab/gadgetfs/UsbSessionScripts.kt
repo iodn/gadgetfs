@@ -559,7 +559,7 @@ internal object UsbSessionScripts {
       if matches_baseline; then verify_host_connection; fi
       if only_power_differs && ! usb_quiet; then exit $HOST_ATTACHED_REFUSED; fi
     fi
-    echo "Android has not restored the USB layout captured before arming" >&2
+    echo "Android has not restored the USB layout captured before enabling" >&2
     actual=${'$'}(stock_layout) || exit 25
     { printf '%s\n\n' "${'$'}EXPECTED"; printf '%s\n' "${'$'}actual"; } |
       awk -F= '/^$/ { live=1; next }

@@ -6,6 +6,7 @@ import 'router.dart';
 import '../shared/theme.dart';
 import 'theme_mode_provider.dart';
 import 'dynamic_color_provider.dart';
+import '../features/settings/update_navigation.dart';
 
 class GadgetFsApp extends ConsumerWidget {
   const GadgetFsApp({super.key});
@@ -20,12 +21,16 @@ class GadgetFsApp extends ConsumerWidget {
       builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
         final light = useDynamic ? lightDynamic : null;
         final dark = useDynamic ? darkDynamic : null;
-        return MaterialApp.router(
-          title: 'GadgetFS',
-          theme: buildLightTheme(dynamicScheme: light),
-          darkTheme: buildDarkTheme(dynamicScheme: dark),
-          themeMode: themeMode,
-          routerConfig: router,
+        return UpdateNavigation(
+          onOpen: () => router.go('/settings/updates'),
+          child: MaterialApp.router(
+            debugShowCheckedModeBanner: false,
+            title: 'GadgetFS',
+            theme: buildLightTheme(dynamicScheme: light),
+            darkTheme: buildDarkTheme(dynamicScheme: dark),
+            themeMode: themeMode,
+            routerConfig: router,
+          ),
         );
       },
     );

@@ -31,7 +31,7 @@
 - Descriptor control:
   - Configure VID/PID, manufacturer, product, serial number, and activation behavior per profile.
 - Deterministic lifecycle:
-  - Activate, deactivate, clean up, and panic-stop gadgets with live status updates.
+  - Enable, disable, and retry failed cleanup with live status updates.
 - Diagnostics-first design:
   - Inspect root state, ConfigFS paths, UDCs, active gadget state, HID device nodes, and backend logs.
 
@@ -53,12 +53,16 @@ Note: GadgetFS requires root and a physical Android device whose kernel supports
 - Gadget Lifecycle
   - Bind and unbind a selected profile to an available UDC.
   - Clean up ConfigFS artifacts during deactivation.
-  - Panic Stop performs best-effort unbinding of active/conflicting gadgets.
+  - Disable verifies Android's saved USB baseline; failed recovery remains retryable.
+  - Cleanup never unbinds another application's gadgets.
   - Foreground service keeps the active gadget alive while the app is backgrounded.
 
 - Quick HID Tests
-  - Send keyboard key reports.
-  - Send mouse movement reports.
+  - Send literal text separately from named keys, preserving quotes, pipes, and whitespace.
+  - Select a host keyboard layout per profile using TapDucky's 19-layout mapper.
+  - Compose supported accents and terminate literal dead keys correctly.
+  - Reject unsupported text before sending any of it instead of silently skipping characters.
+  - Use the mouse touchpad, drag toggle, click buttons, nudges, and wheel controls.
   - Send Ctrl+Alt+Del for validation.
   - Test controls adapt to the active role.
 
@@ -102,23 +106,27 @@ Note: GadgetFS requires root and a physical Android device whose kernel supports
 2. Open GadgetFS and confirm root, ConfigFS, and UDC readiness.
 3. Select a Mouse, Keyboard, or Composite profile.
 4. Review the VID/PID and USB strings.
-5. Tap Activate.
-6. Use quick tests to confirm that the host receives HID reports.
+5. Tap Enable.
+6. Use the keyboard or mouse controls to confirm output on the host. For text, choose the
+   same keyboard layout as the host, enter the text, and tap Send text.
+   Clear only clears the local draft; it does not erase text on the host.
 
 ### Editing Profiles
 
 1. Open Profiles.
 2. Add or edit a profile.
-3. Choose the role and set descriptor fields.
+3. Set the name and USB role. USB identity/database lookup and automation are optional,
+   collapsible sections.
 4. Save the profile.
-5. Activate it from the dashboard when needed.
+5. Enable it from the dashboard when needed.
 
 ### Diagnostics and Recovery
 
 1. Open Diagnostics or Logs when a gadget does not enumerate.
 2. Check root, UDC, ConfigFS path, bound gadget, and HID node details.
-3. Use Deactivate for normal cleanup.
-4. Use Panic Stop when a stale gadget remains bound or the host state is stuck.
+3. Use Disable for normal cleanup.
+4. Use Retry disable if recovery failed. Its saved baseline is retained until restoration
+   is verified; inspect diagnostics rather than unbinding unrelated gadgets.
 
 ## Profiles and Descriptors
 
@@ -157,21 +165,26 @@ Configurable USB fields:
 
 Prerequisites:
 
-- Flutter stable toolchain
+- Flutter 3.50.1, pinned to commit `ae9b586f34a8443573f82ef57c3bf914a908cbf7`
 - Android SDK configured for Flutter
 - A rooted physical Android device for runtime validation
 
 Steps:
 
 ```bash
-flutter pub get
+flutter pub get --enforce-lockfile
+python3 tools/build_usbids_db.py
 flutter run
 ```
 
 Release builds:
 
-- Configure a proper release signing setup before publishing.
-- The current Gradle release build uses debug signing for local convenience.
+- Current release: **1.0.3+3**, Git tag `v1.0.3`.
+- Builds and GitHub uploads are performed locally. The GitHub workflow is manual-only and checks metadata without compiling APKs; pushes and tags do not start CI.
+- Use `flutter build apk --release --split-per-abi --no-tree-shake-icons` with the pinned SDK and committed lockfile.
+- Keep the same version code on every ABI split, verify each APK's embedded version and signing certificate, then publish the existing ABI-specific asset names with SHA-256 checksums.
+- The historical GitHub releases use an Android Debug-named signing certificate (SHA-256 `bb1475ed0f2c4610df81d60d7c09f6afb1e229252fa95273b81e56386a53d892`). Preserve that identity for existing installations; do not generate a new signing key during a release. Moving to a dedicated release key needs a separate migration plan.
+- The Flutter pin remains in `.github/workflows/release.yml` for source-build tooling. F-Droid builds from Git tags and uses its own signing identity; publishing a GitHub release does not guarantee F-Droid acceptance or publication.
 
 ## Troubleshooting
 
@@ -184,7 +197,7 @@ Release builds:
 - HID devices are missing:
   - The kernel or ROM may not include the required HID gadget functions.
 - Gadget remains bound after a crash:
-  - Use Panic Stop, then reconnect USB if needed.
+  - Open GadgetFS and retry disabling its saved session; inspect diagnostics if recovery fails.
 
 ## Security Notes
 
@@ -209,19 +222,43 @@ shared-gadget, and capability-verified Exynos/DWC3 paths.
 - Save Android's USB baseline durably before changing ConfigFS.
 - Validate HID descriptor bytes and discover device nodes from each function's allocation.
 - Preserve Android's stock functions and USB identity on shared-gadget controllers.
-- Restore and verify the baseline before reporting a session disarmed.
+- Restore and verify the baseline before reporting a session disabled.
 - Keep failed recovery metadata for retry; never replay a previous boot's bindings.
 - Refuse ambiguous controller ownership instead of unbinding another app's gadget.
+
+Each enable operation captures the current Android USB configuration, not a fixed
+default. Disable verifies that saved configuration, including stock function links,
+USB descriptors, power settings, and controller binding. Recovery failures retain
+the same snapshot for retry rather than replacing it with the modified session.
 
 Kernel gadget support, root permissions, available endpoints, and vendor USB HAL
 behavior still determine compatibility. This does not guarantee every rooted phone.
 On shared controllers, custom VID/PID settings do not replace Android's stock identity.
-Disarm older builds before upgrading. An active legacy session without a recovery
+Disable older builds before upgrading. An active legacy session without a recovery
 journal is not automatically rewritten; restore Android USB or reboot first.
 Empty and bidirectional CTAP profiles require the separate-gadget path.
 
 Native regression tests: run `./gradlew :app:testDebugUnitTest` from `android/`.
 These checks do not replace physical host-side keyboard/mouse testing.
+
+## App Updates
+
+Open **Settings > App updates** to check this app's stable GitHub releases and
+download the APK matching your device. Downloads are checked against GitHub's
+SHA-256 digest, package name, version, and installed signing certificate before
+Android asks you to confirm installation. Stop the USB session before updating.
+
+Update notifications are optional and off by default. Enabling them schedules
+network-connected checks approximately once a day; tapping a notification opens
+App updates. Android may defer background checks, and notifications must also be
+allowed in Android settings.
+
+F-Droid installations should be updated through F-Droid. GitHub APKs signed with
+a different key are rejected; the updater never uninstalls the app or bypasses
+Android's installation confirmation.
+
+Release assets must retain the existing `gadgetfs-<ABI>-release.apk` names
+for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, and include GitHub's SHA-256 digest.
 
 ## Support
 

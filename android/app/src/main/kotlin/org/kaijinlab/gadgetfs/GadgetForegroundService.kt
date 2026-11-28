@@ -27,7 +27,7 @@ class GadgetForegroundService : Service() {
             startForeground(
                 NOTIF_ID,
                 buildNotification(DEFAULT_TITLE),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
         } else {
             @Suppress("DEPRECATION")

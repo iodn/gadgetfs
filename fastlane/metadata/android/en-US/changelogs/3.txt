@@ -1,0 +1,6 @@
+- Improved USB enable/disable compatibility and verified restoration.
+- Detects USB sessions already enabled by HIDWiggle or TapDucky.
+- More reliable keyboard delivery, layout handling, mouse controls, and error feedback.
+- Added verified GitHub updates and optional notifications.
+- Fixed settings navigation and refreshed the interface.
+- Updated dependencies and pinned Android build tooling.

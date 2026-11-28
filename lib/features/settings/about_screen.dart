@@ -1,11 +1,8 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-
-import 'widgets/section_card.dart';
-import 'widgets/support_pill.dart';
 
 class AboutScreen extends StatefulWidget {
   final String repoUrl;
@@ -24,461 +21,116 @@ class AboutScreen extends StatefulWidget {
 }
 
 class _AboutScreenState extends State<AboutScreen> {
-  PackageInfo? _info;
-  String? _logoAssetPath;
+  late final Future<PackageInfo?> _info = _loadInfo();
 
-  static const List<String> _logoCandidates = <String>[
-    'assets/logo.png',
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    final info = await PackageInfo.fromPlatform();
-    final logo = await _findFirstExistingAsset(_logoCandidates);
-    if (!mounted) return;
-    setState(() {
-      _info = info;
-      _logoAssetPath = logo;
-    });
-  }
-
-  Future<String?> _findFirstExistingAsset(List<String> candidates) async {
-    for (final p in candidates) {
-      try {
-        await rootBundle.load(p);
-        return p;
-      } catch (_) {}
-    }
-    return null;
-  }
-
-  Future<void> _copy(BuildContext context, String text, String message) async {
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-    HapticFeedback.selectionClick();
-  }
-
-  Future<void> _launchExternal(BuildContext context, String url) async {
+  Future<PackageInfo?> _loadInfo() async {
     try {
-      final uri = Uri.parse(url);
-      final ok = await canLaunchUrl(uri);
-      if (!ok) {
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('No browser available'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      return await PackageInfo.fromPlatform();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _open(String url) async {
+    try {
+      if (await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication))
         return;
-      }
-      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!launched && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Failed to open link'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    } catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to open: $e'),
-          backgroundColor: Theme.of(context).colorScheme.error,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    } catch (_) {}
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Could not open link.')));
     }
   }
 
-  String _buildModeLabel() {
-    if (kReleaseMode) return 'Release';
-    if (kProfileMode) return 'Profile';
-    return 'Debug';
-  }
-
-  String _versionLabel() {
-    final info = _info;
-    if (info == null) return '—';
-    final v = info.version.trim().isEmpty ? '—' : info.version.trim();
-    final b = info.buildNumber.trim().isEmpty ? '—' : info.buildNumber.trim();
-    return '$v+$b';
-  }
-
-  String _packageName() => _info?.packageName ?? '—';
-  String _appName() => (_info?.appName.trim().isNotEmpty ?? false) ? _info!.appName : 'GadgetFS';
-
-  List<_OtherApp> _otherApps() {
-    return const <_OtherApp>[
-      _OtherApp(name: 'IR Blaster', url: 'https://github.com/iodn/android-ir-blaster'),
-      _OtherApp(name: 'USBDevInfo', url: 'https://github.com/iodn/android-usb-device-info'),
-      _OtherApp(name: 'GadgetFS', url: 'https://github.com/iodn/gadgetfs'),
-      _OtherApp(name: 'TapDucky', url: 'https://github.com/iodn/tap-ducky'),
-      _OtherApp(name: 'HIDWiggle', url: 'https://github.com/iodn/hid-wiggle'),
-    ];
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    final appName = _appName();
-    final ver = _versionLabel();
-    final pkg = _packageName();
-    final mode = _buildModeLabel();
-    final year = DateTime.now().year;
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('About')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-        children: [
-          Center(
-            child: Column(
-              children: [
-                _AppLogo(
-                  assetPath: _logoAssetPath,
-                  size: 88,
-                  backgroundColor: cs.primaryContainer.withOpacity(0.7),
-                  iconColor: cs.onPrimaryContainer,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  appName,
-                  style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Version $ver',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: cs.onSurface.withOpacity(0.7),
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'KaijinLab Inc.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: cs.onSurface.withOpacity(0.8),
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          SectionCard(
-            title: 'Links',
-            subtitle: 'Repository, issues, and donations',
-            leading: Icon(Icons.link_rounded, color: cs.primary),
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.code_rounded),
-                  title: const Text('Repository'),
-                  subtitle: Text(widget.repoUrl),
-                  trailing: const Icon(Icons.open_in_new_rounded),
-                  onTap: () => _launchExternal(context, widget.repoUrl),
-                  onLongPress: () => _copy(context, widget.repoUrl, 'Repository link copied'),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.bug_report_outlined),
-                  title: const Text('Report an issue'),
-                  subtitle: Text(widget.issuesUrl),
-                  trailing: const Icon(Icons.open_in_new_rounded),
-                  onTap: () => _launchExternal(context, widget.issuesUrl),
-                  onLongPress: () => _copy(context, widget.issuesUrl, 'Issues link copied'),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.favorite_rounded),
-                  title: const Text('Donate via Liberapay'),
-                  subtitle: Text(widget.liberapayUrl),
-                  trailing: const Icon(Icons.open_in_new_rounded),
-                  onTap: () => _launchExternal(context, widget.liberapayUrl),
-                  onLongPress: () => _copy(context, widget.liberapayUrl, 'Liberapay link copied'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          SectionCard(
-            title: 'What this app is',
-            subtitle: 'Root-only USB gadget workflows',
-            leading: Icon(Icons.usb_rounded, color: cs.primary),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'GadgetFS helps create and bind USB gadgets via Linux configfs on rooted Android devices. It is designed for practical, local-first workflows: no accounts, no tracking, no ads.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: cs.onSurface.withOpacity(0.85),
-                      height: 1.35,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: const [
-                      SupportPill(icon: Icons.lock_outline_rounded, label: 'Local-first'),
-                      SupportPill(icon: Icons.shield_outlined, label: 'No tracking'),
-                      SupportPill(icon: Icons.usb_rounded, label: 'Configfs'),
-                      SupportPill(icon: Icons.admin_panel_settings_outlined, label: 'Root required'),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: cs.errorContainer.withOpacity(0.22),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: cs.outlineVariant.withOpacity(0.25)),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.warning_amber_rounded, color: cs.onErrorContainer.withOpacity(0.95), size: 18),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'No warranty. Use at your own risk. USB gadget activation can affect charging/ADB and may disrupt enterprise policies or device security.',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: cs.onErrorContainer.withOpacity(0.92),
-                              fontWeight: FontWeight.w800,
-                              height: 1.35,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('About')),
+    body: SafeArea(
+      child: FutureBuilder<PackageInfo?>(
+        future: _info,
+        builder: (context, snapshot) {
+          final info = snapshot.data;
+          final version = info == null
+              ? 'Version unavailable'
+              : '${info.version}+${info.buildNumber}';
+          return ListView(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            children: [
+              Image.asset(
+                'assets/images/logo.png',
+                height: 72,
+                width: 72,
+                semanticLabel: 'GadgetFS',
               ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SectionCard(
-            title: 'Build information',
-            subtitle: 'Version, package, and build mode',
-            leading: Icon(Icons.info_outline, color: cs.primary),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                children: [
-                  _InfoRow(label: 'App', value: appName),
-                  const SizedBox(height: 10),
-                  _InfoRow(label: 'Version', value: ver),
-                  const SizedBox(height: 10),
-                  _InfoRow(label: 'Package', value: pkg),
-                  const SizedBox(height: 10),
-                  _InfoRow(label: 'Build', value: mode),
-                ],
+              const SizedBox(height: 12),
+              Text(
+                'GadgetFS',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleLarge,
               ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SectionCard(
-            title: 'Other apps by KaijinLab',
-            subtitle: 'More security and hardware-adjacent tools',
-            leading: Icon(Icons.apps_rounded, color: cs.primary),
-            child: Column(
-              children: [
-                for (final a in _otherApps()) ...[
-                  ListTile(
-                    leading: const Icon(Icons.launch_rounded),
-                    title: Text(a.name),
-                    subtitle: const Text('Open GitHub repository'),
-                    trailing: const Icon(Icons.open_in_new_rounded),
-                    onTap: () => _launchExternal(context, a.url),
-                    onLongPress: () => _copy(context, a.url, 'Repository link copied'),
-                  ),
-                  if (a != _otherApps().last) const Divider(height: 1),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          SectionCard(
-            title: 'Legal',
-            subtitle: 'Open-source licenses and acknowledgements',
-            leading: Icon(Icons.gavel_rounded, color: cs.primary),
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.article_outlined),
-                  title: const Text('Open-source licenses'),
-                  subtitle: const Text('View third-party dependency licenses'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    showLicensePage(
-                      context: context,
-                      applicationName: appName,
-                      applicationVersion: ver,
-                      applicationIcon: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: _AppLogo(
-                          assetPath: _logoAssetPath,
-                          size: 56,
-                          backgroundColor: cs.primaryContainer.withOpacity(0.7),
-                          iconColor: cs.onPrimaryContainer,
-                        ),
-                      ),
+              Text(version, textAlign: TextAlign.center),
+              const SizedBox(height: 24),
+              ListTile(
+                leading: const Icon(Icons.code),
+                title: const Text('Source code'),
+                trailing: const Icon(Icons.open_in_new),
+                onTap: () => _open(widget.repoUrl),
+              ),
+              ListTile(
+                leading: const Icon(Icons.bug_report_outlined),
+                title: const Text('Report an issue'),
+                trailing: const Icon(Icons.open_in_new),
+                onTap: () => _open(widget.issuesUrl),
+              ),
+              ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('Open-source licenses'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () =>
+                    context.push('/settings/about/licenses', extra: version),
+              ),
+              ListTile(
+                leading: const Icon(Icons.copy_outlined),
+                title: const Text('Copy build details'),
+                enabled: info != null,
+                onTap: () async {
+                  await Clipboard.setData(
+                    ClipboardData(
+                      text:
+                          'GadgetFS $version\n${info!.packageName}\n${widget.repoUrl}',
+                    ),
+                  );
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Build details copied')),
                     );
-                  },
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.content_copy_rounded),
-                  title: const Text('Copy build details'),
-                  subtitle: const Text('Version + package + build mode'),
-                  onTap: () {
-                    final text =
-                        '$appName\nVersion: $ver\nPackage: $pkg\nBuild: $mode\nRepo: ${widget.repoUrl}\n';
-                    _copy(context, text, 'Build details copied');
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          Center(
-            child: Text(
-              '© $year KaijinLab • Open-source software',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurface.withOpacity(0.55),
-                fontWeight: FontWeight.w700,
+                  }
+                },
               ),
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ],
+              const Divider(),
+              ExpansionTile(
+                leading: const Icon(Icons.apps_outlined),
+                title: const Text('Other KaijinLab apps'),
+                children: [
+                  for (final entry in const {
+                    'TapDucky': 'tap-ducky',
+                    'HIDWiggle': 'hid-wiggle',
+                    'USBDevInfo': 'android-usb-device-info',
+                    'IR Blaster': 'android-ir-blaster',
+                  }.entries)
+                    ListTile(
+                      title: Text(entry.key),
+                      trailing: const Icon(Icons.open_in_new),
+                      onTap: () =>
+                          _open('https://github.com/iodn/${entry.value}'),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _InfoRow({
-    required this.label,
-    required this.value,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 92,
-          child: Text(
-            label,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: cs.onSurface.withOpacity(0.65),
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: SelectableText(
-            value,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-              color: cs.onSurface.withOpacity(0.9),
-              height: 1.25,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _AppLogo extends StatelessWidget {
-  final String? assetPath;
-  final double size;
-  final Color backgroundColor;
-  final Color iconColor;
-
-  const _AppLogo({
-    required this.assetPath,
-    required this.size,
-    required this.backgroundColor,
-    required this.iconColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-
-    Widget child;
-    if (assetPath != null) {
-      child = ClipRRect(
-        borderRadius: BorderRadius.circular(size / 5),
-        child: Image.asset(
-          assetPath!,
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.high,
-          errorBuilder: (context, error, stackTrace) {
-            return Icon(Icons.usb_rounded, size: size * 0.6, color: iconColor);
-          },
-        ),
-      );
-    } else {
-      child = Icon(Icons.usb_rounded, size: size * 0.6, color: iconColor);
-    }
-
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(size / 4),
-        border: Border.all(color: cs.outlineVariant.withOpacity(0.35)),
-      ),
-      alignment: Alignment.center,
-      child: child,
-    );
-  }
-}
-
-class _OtherApp {
-  final String name;
-  final String url;
-
-  const _OtherApp({
-    required this.name,
-    required this.url,
-  });
+    ),
+  );
 }

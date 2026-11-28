@@ -3,7 +3,6 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../models/gadget_profile.dart';
 import '../models/gadget_status.dart';
 import 'platform_providers.dart';
 import 'profiles_providers.dart';

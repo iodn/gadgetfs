@@ -1,13 +1,26 @@
-name: release
+name: Manual Release Checks
 
-flutter-version: '8b872868494e429d94fa06dca855c306438b22c0'
+# Flutter 3.50.1 (Dart 3.14.0). F-Droid extracts this pin during prebuild.
+# flutter-version: 'ae9b586f34a8443573f82ef57c3bf914a908cbf7'
 
+# APKs are built and uploaded locally. This workflow never runs on pushes or tags.
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  noop:
-    runs-on: ubuntu-latest
+  metadata:
+    runs-on: ubuntu-24.04
     steps:
-      - name: noop
-        run: echo "ok"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check release metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '$1 == "version:" {print $2}' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]
+          changelog="fastlane/metadata/android/en-US/changelogs/${version#*+}.txt"
+          test -s "$changelog"
+          test "$(wc -c < "$changelog")" -le 500

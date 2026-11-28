@@ -17,6 +17,7 @@ class GadgetStatus {
 
   bool get isActive => state == 'ACTIVE';
   bool get isIdle => state == 'IDLE';
+  bool get isError => state == 'ERROR';
 
   factory GadgetStatus.fromMap(Map<dynamic, dynamic> map) {
     return GadgetStatus(

@@ -90,9 +90,6 @@ object HidSpec {
         0xC0.toByte(), /* End Collection */
     )
 
-    data class KeyStroke(val mods: Int, val key: Int)
-
-    private const val MOD_LSHIFT = 0x02
 
     /**
      * Existing API: maps a *named* key label to a HID usage id (no modifiers).
@@ -136,93 +133,4 @@ object HidSpec {
         }
     }
 
-    /**
-     * New: best-effort US-QWERTY mapping for typing ASCII-ish text.
-     * Returns (modifierByte, keyUsage).
-     *
-     * Notes:
-     * - This is not IME/Unicode. It is deliberately limited to common ASCII.
-     * - Unsupported chars return null (caller can skip/log).
-     */
-    fun strokeForChar(ch: Char): KeyStroke? {
-        // Control / whitespace
-        when (ch) {
-            ' ' -> return KeyStroke(0, 0x2C)      // SPACE
-            '\n', '\r' -> return KeyStroke(0, 0x28) // ENTER
-            '\t' -> return KeyStroke(0, 0x2B)     // TAB
-            '\b' -> return KeyStroke(0, 0x2A)     // BACKSPACE
-            '\u007F' -> return KeyStroke(0, 0x4C) // DEL
-        }
-
-        // Letters
-        if (ch in 'a'..'z') {
-            val key = 0x04 + (ch.code - 'a'.code)
-            return KeyStroke(0, key)
-        }
-        if (ch in 'A'..'Z') {
-            val key = 0x04 + (ch.code - 'A'.code)
-            return KeyStroke(MOD_LSHIFT, key)
-        }
-
-        // Digits and shifted digits
-        when (ch) {
-            '1' -> return KeyStroke(0, 0x1E)
-            '2' -> return KeyStroke(0, 0x1F)
-            '3' -> return KeyStroke(0, 0x20)
-            '4' -> return KeyStroke(0, 0x21)
-            '5' -> return KeyStroke(0, 0x22)
-            '6' -> return KeyStroke(0, 0x23)
-            '7' -> return KeyStroke(0, 0x24)
-            '8' -> return KeyStroke(0, 0x25)
-            '9' -> return KeyStroke(0, 0x26)
-            '0' -> return KeyStroke(0, 0x27)
-
-            '!' -> return KeyStroke(MOD_LSHIFT, 0x1E)
-            '@' -> return KeyStroke(MOD_LSHIFT, 0x1F)
-            '#' -> return KeyStroke(MOD_LSHIFT, 0x20)
-            '$' -> return KeyStroke(MOD_LSHIFT, 0x21)
-            '%' -> return KeyStroke(MOD_LSHIFT, 0x22)
-            '^' -> return KeyStroke(MOD_LSHIFT, 0x23)
-            '&' -> return KeyStroke(MOD_LSHIFT, 0x24)
-            '*' -> return KeyStroke(MOD_LSHIFT, 0x25)
-            '(' -> return KeyStroke(MOD_LSHIFT, 0x26)
-            ')' -> return KeyStroke(MOD_LSHIFT, 0x27)
-        }
-
-        // Punctuation (US layout)
-        return when (ch) {
-            '-' -> KeyStroke(0, 0x2D)
-            '_' -> KeyStroke(MOD_LSHIFT, 0x2D)
-            '=' -> KeyStroke(0, 0x2E)
-            '+' -> KeyStroke(MOD_LSHIFT, 0x2E)
-
-            '[' -> KeyStroke(0, 0x2F)
-            '{' -> KeyStroke(MOD_LSHIFT, 0x2F)
-            ']' -> KeyStroke(0, 0x30)
-            '}' -> KeyStroke(MOD_LSHIFT, 0x30)
-
-            '\\' -> KeyStroke(0, 0x31)
-            '|' -> KeyStroke(MOD_LSHIFT, 0x31)
-
-            ';' -> KeyStroke(0, 0x33)
-            ':' -> KeyStroke(MOD_LSHIFT, 0x33)
-
-            '\'' -> KeyStroke(0, 0x34)
-            '"' -> KeyStroke(MOD_LSHIFT, 0x34)
-
-            '`' -> KeyStroke(0, 0x35)
-            '~' -> KeyStroke(MOD_LSHIFT, 0x35)
-
-            ',' -> KeyStroke(0, 0x36)
-            '<' -> KeyStroke(MOD_LSHIFT, 0x36)
-
-            '.' -> KeyStroke(0, 0x37)
-            '>' -> KeyStroke(MOD_LSHIFT, 0x37)
-
-            '/' -> KeyStroke(0, 0x38)
-            '?' -> KeyStroke(MOD_LSHIFT, 0x38)
-
-            else -> null
-        }
-    }
 }

@@ -44,7 +44,7 @@ class ProfileCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 6),
-            Text('${profile.roleType.label} • VID:0x$vid PID:0x$pid', style: Theme.of(context).textTheme.bodySmall),
+            Text('${gadgetRoleTypeToString(profile.roleType)} • VID:0x$vid PID:0x$pid', style: Theme.of(context).textTheme.bodySmall),
             if (profile.description.trim().isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(profile.description, maxLines: 2, overflow: TextOverflow.ellipsis),

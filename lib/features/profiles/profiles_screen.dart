@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
-import '../dashboard/widgets/selected_profile_card.dart';
+import '../../core/backend/providers.dart';
 import '../../core/models/gadget_profile.dart';
 import '../../core/storage/providers.dart';
 import '../../shared/widgets/section_card.dart';
@@ -47,7 +47,9 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
                   gadgetRoleTypeToString(p.roleType).contains(q);
             }).toList();
 
-            filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+            filtered.sort(
+              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+            );
 
             return ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -65,31 +67,7 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
                 ),
                 const SizedBox(height: 12),
                 for (final p in filtered)
-                  SelectedProfileCard(
-                    profile: p,
-                    layout: ProfileCardLayout.compact,
-                    isSelected: p.id == selectedId,
-                    onTap: () => context.go('/profiles/${p.id}'),
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (v) async {
-                        // keep your existing actions logic here
-                      },
-                      itemBuilder: (ctx) => [
-                        PopupMenuItem(
-                          value: 'select',
-                          child: Row(
-                            children: [
-                              Icon(p.id == selectedId ? Icons.check_circle : Icons.radio_button_unchecked),
-                              const SizedBox(width: 8),
-                              const Text('Select'),
-                            ],
-                          ),
-                        ),
-                        const PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
-                        const PopupMenuItem(value: 'delete', child: Text('Delete')),
-                      ],
-                    ),
-                  ),
+                  _ProfileTile(profile: p, selected: p.id == selectedId),
               ],
             );
           },
@@ -103,15 +81,16 @@ class _ProfileTile extends ConsumerWidget {
   final GadgetProfile profile;
   final bool selected;
 
-  const _ProfileTile({
-    required this.profile,
-    required this.selected,
-  });
+  const _ProfileTile({required this.profile, required this.selected});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profilesCtrl = ref.read(profilesProvider.notifier);
     final selectedCtrl = ref.read(selectedProfileIdProvider.notifier);
+    final status = ref.watch(gadgetStatusStreamProvider).value;
+    final inUse =
+        status?.activeProfileId == profile.id &&
+        (status?.isActive == true || status?.state == 'ACTIVATING');
 
     Future<void> duplicate() async {
       const uuid = Uuid();
@@ -119,6 +98,8 @@ class _ProfileTile extends ConsumerWidget {
         id: uuid.v4(),
         name: '${profile.name} (copy)',
         activateOnOpen: false,
+        createAtBoot: false,
+        activateAtBoot: false,
       );
       await profilesCtrl.upsert(copy);
       await selectedCtrl.setSelected(copy.id);
@@ -126,20 +107,30 @@ class _ProfileTile extends ConsumerWidget {
     }
 
     Future<void> delete() async {
-      final ok = await showDialog<bool>(
+      final ok =
+          await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
               title: const Text('Delete profile?'),
               content: Text('This will delete "${profile.name}".'),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Delete'),
+                ),
               ],
             ),
           ) ??
           false;
-      if (!ok) return;
+      if (!ok || !context.mounted) return;
 
+      await ref
+          .read(gadgetBackendProvider)
+          .clearBootProfile(profileId: profile.id);
       await profilesCtrl.delete(profile.id);
       if (selected) {
         await selectedCtrl.setSelected(null);
@@ -148,13 +139,16 @@ class _ProfileTile extends ConsumerWidget {
 
     return Card(
       child: ListTile(
-        leading: Icon(
-          switch (profile.roleType) {
-            GadgetRoleType.mouse => Icons.mouse_outlined,
-            GadgetRoleType.keyboard => Icons.keyboard_outlined,
-            GadgetRoleType.composite => Icons.usb_outlined,
-          },
-        ),
+        leading: Icon(switch (profile.roleType) {
+          GadgetRoleType.mouse => Icons.mouse_outlined,
+          GadgetRoleType.keyboard => Icons.keyboard_outlined,
+          GadgetRoleType.composite => Icons.usb_outlined,
+          GadgetRoleType.ctap => Icons.fingerprint,
+          GadgetRoleType.serial => Icons.cable_outlined,
+          GadgetRoleType.ccid => Icons.credit_card_outlined,
+          GadgetRoleType.uvc => Icons.videocam_outlined,
+          GadgetRoleType.empty => Icons.circle_outlined,
+        }),
         title: Text(profile.name),
         subtitle: Text(
           '${gadgetRoleTypeToString(profile.roleType)} • ${profile.description.isEmpty ? '—' : profile.description}',
@@ -163,27 +157,43 @@ class _ProfileTile extends ConsumerWidget {
         ),
         trailing: PopupMenuButton<String>(
           onSelected: (v) async {
-            if (v == 'select') await selectedCtrl.setSelected(profile.id);
-            if (v == 'duplicate') await duplicate();
-            if (v == 'delete') await delete();
+            try {
+              if (v == 'select') await selectedCtrl.setSelected(profile.id);
+              if (v == 'duplicate') await duplicate();
+              if (v == 'delete' && !inUse) await delete();
+            } catch (error) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Profile operation failed: $error')),
+                );
+              }
+            }
           },
           itemBuilder: (ctx) => [
             PopupMenuItem(
               value: 'select',
               child: Row(
                 children: [
-                  Icon(selected ? Icons.check_circle : Icons.radio_button_unchecked),
+                  Icon(
+                    selected
+                        ? Icons.check_circle
+                        : Icons.radio_button_unchecked,
+                  ),
                   const SizedBox(width: 8),
                   const Text('Select'),
                 ],
               ),
             ),
             const PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
-            const PopupMenuItem(value: 'delete', child: Text('Delete')),
+            PopupMenuItem(
+              value: 'delete',
+              enabled: !inUse,
+              child: const Text('Delete'),
+            ),
           ],
         ),
         selected: selected,
-        onTap: () => context.go('/profiles/${profile.id}'),
+        onTap: inUse ? null : () => context.go('/profiles/${profile.id}'),
         onLongPress: () => selectedCtrl.setSelected(profile.id),
       ),
     );

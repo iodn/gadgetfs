@@ -88,8 +88,12 @@ internal class UsbSession(
         }
     }
 
-    fun arm(profile: Configfs.ParsedProfile): Pair<UsbSessionRecord, UsbEndpoints> = synchronized(sessionLock) {
-        check(!pending) { "USB recovery is pending. Disarm before starting another session." }
+    fun enable(profile: Configfs.ParsedProfile): Pair<UsbSessionRecord, UsbEndpoints> = synchronized(sessionLock) {
+        check(!pending) { "USB recovery is pending. Disable before starting another session." }
+        val peers = UsbPeerSession.parse(checked(UsbPeerSession.buildInventoryScript(), 5))
+        check(peers.none { it.owner != owner }) {
+            "Another app owns the USB gadget. Stop its session before switching."
+        }
         val boot = bootId()
         val inventory = checked(UsbSessionScripts.buildStockInventoryScript(), 8)
         val target = StockUsbDiscovery.select(inventory, null, null, null)
@@ -123,7 +127,7 @@ internal class UsbSession(
             return@synchronized ready to endpoints
         } catch (failure: Throwable) {
             try {
-                disarm()
+                disable()
             } catch (recovery: Throwable) {
                 throw IllegalStateException((failure.message ?: "USB setup failed.") +
                     " Recovery is pending: " + recovery.message, failure)
@@ -193,7 +197,7 @@ internal class UsbSession(
         }
     }
 
-    fun disarm(): Unit = synchronized(sessionLock) {
+    fun disable(): Unit = synchronized(sessionLock) {
         val record = record()
         if (record == null) {
             checked(UsbSessionScripts.buildResumeUsbDataScript(marker), 15)

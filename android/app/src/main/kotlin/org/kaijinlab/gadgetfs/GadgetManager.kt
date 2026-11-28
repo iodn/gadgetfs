@@ -12,7 +12,6 @@ import java.util.ArrayList
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.min
 
 class GadgetManager(
     private val context: Context,
@@ -39,7 +38,17 @@ class GadgetManager(
      * Avoid building extremely large scripts. We chunk text typing into batches.
      * With a persistent su session, you can safely raise this somewhat, but keep it bounded.
      */
-    private val maxTypedCharsPerBatch: Int = 60
+    private val maxTypedCharsPerBatch: Int = 16
+    private val keyboardEpoch = java.util.concurrent.atomic.AtomicInteger()
+
+    fun keyboardInputToken(): Int = keyboardEpoch.get()
+
+    fun cancelKeyboardInput() { keyboardEpoch.incrementAndGet() }
+
+    fun requireSessionState(expected: String) {
+        val current = statusRef.get()
+        check(current.state == expected) { current.message ?: "USB session did not reach $expected." }
+    }
 
     data class Status(
         val rootAvailable: Boolean,
@@ -99,28 +108,38 @@ class GadgetManager(
         val udcs = if (rootOk) listUdcs() else emptyList()
         val supportOk = rootOk && configfsOk && udcs.isNotEmpty()
 
-        var state = current.state
+        var state = if (current.state == "EXTERNAL") "IDLE" else current.state
         var activeId = current.activeProfileId
-        var msg = current.message
+        var msg = current.message.takeUnless { current.state == "EXTERNAL" }
 
         val recover = restoreFromPrefs || !startupRecoveryChecked
         if (rootOk) {
             startupRecoveryChecked = true
             try {
+                val peer = if (supportOk) foreignUsbSession() else null
+                if (peer != null) {
+                    val next = current.copy(rootAvailable = rootOk, supportAvailable = supportOk,
+                        udcList = udcs, state = "EXTERNAL", activeProfileId = null,
+                        message = "USB gadget enabled by " + peer.displayName +
+                            ". Stop it in that app before switching.")
+                    statusRef.set(next)
+                    emit(next)
+                    return next
+                }
                 if (recover && usbSession.pending) {
-                    usbSession.disarm()
+                    usbSession.disable()
                     prefs.clearActive()
                     prefs.clearUsbSnapshot()
                     stopForeground()
                     state = "IDLE"
                     activeId = null
-                    msg = "Session disarmed."
+                    msg = "Session disabled."
                 } else if (state == "ACTIVE") {
                     val (record, endpoints) = usbSession.resume()
                     prefs.setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
                 } else if (usbSession.pending) {
                     state = "ERROR"
-                    msg = msg ?: "USB recovery is pending. Disarm to retry."
+                    msg = msg ?: "USB recovery is pending. Disable to retry."
                 } else if (recover && !prefs.activeGadgetDir.isNullOrBlank()) {
                     val oldDir = prefs.activeGadgetDir!!
                     // Shared-gadget paths are only cached hints; the journal owns recovery.
@@ -199,6 +218,9 @@ class GadgetManager(
             return
         }
         try {
+            check(foreignUsbSession() == null) {
+                "Another app owns the USB gadget. Stop its session before switching."
+            }
             if (usbSession.pending || prefs.activeGadgetDir != null) {
                 deactivate()
                 check(!usbSession.pending && prefs.activeGadgetDir == null) {
@@ -206,12 +228,12 @@ class GadgetManager(
                 }
             }
             setState("ACTIVATING", profile.id, "Preparing USB session...")
-            val (record, endpoints) = usbSession.arm(profile)
+            val (record, endpoints) = usbSession.enable(profile)
             prefs.setActive(profile.id, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
             startForeground("USB gadget active: " + profile.name)
             setState("ACTIVE", profile.id,
                 if (record.shared) "Shared Android USB gadget; stock USB identity preserved." else null)
-            log.log("usb", "Armed " + record.controller + " using " +
+            log.log("usb", "Enabled " + record.controller + " using " +
                 (if (record.shared) "shared stock functions" else "a separate gadget"))
         } catch (failure: Throwable) {
             setError(failure.message ?: "USB setup failed.")
@@ -220,8 +242,17 @@ class GadgetManager(
 
     @Synchronized
     fun deactivate() {
+        try {
+            if (foreignUsbSession() != null) {
+                refreshAndEmitStatus(restoreFromPrefs = false)
+                return
+            }
+        } catch (failure: Throwable) {
+            setError(failure.message ?: "Could not verify USB session ownership.")
+            return
+        }
         val current = statusRef.get()
-        setState("ACTIVATING", current.activeProfileId, "Disarming session...")
+        setState("ACTIVATING", current.activeProfileId, "Disabling session...")
         try {
             val (record, endpoints) = usbSession.resume()
             prefs.setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
@@ -233,14 +264,14 @@ class GadgetManager(
             check(usbSession.pending || prefs.activeGadgetDir == null) {
                 "This older session has no recovery journal. Restore Android USB before switching."
             }
-            usbSession.disarm()
+            usbSession.disable()
             prefs.clearActive()
             prefs.clearUsbSnapshot()
             stopForeground()
-            setState("IDLE", null, "Session disarmed.")
-            log.log("usb", "Session disarmed and Android USB layout verified")
+            setState("IDLE", null, "Session disabled.")
+            log.log("usb", "Session disabled and Android USB layout verified")
         } catch (failure: Throwable) {
-            setError(failure.message ?: "USB recovery is pending. Disarm to retry.")
+            setError(failure.message ?: "USB recovery is pending. Disable to retry.")
         }
     }
 
@@ -271,15 +302,7 @@ class GadgetManager(
         log.log("test", "Mouse report to $path dx=$dx dy=$dy wheel=$wheel buttons=$buttons")
     }
 
-    /**
-     * Backward-compatible API called by Flutter for both:
-     * - single key (ENTER, A, BACKSPACE, etc)
-     * - typed text batches (e.g. "hello world")
-     *
-     * Rule:
-     * - If keyLabel resolves to a known key -> send one tap.
-     * - Else -> treat as text, type it (with chunking).
-     */
+    /** Named physical keys only. Literal text uses the layout-aware text API. */
     @Synchronized
     fun testKeyboardKey(keyLabel: String) {
         val current = statusRef.get()
@@ -290,21 +313,31 @@ class GadgetManager(
         }
         val path = prefs.activeKeyboardDev ?: throw IllegalStateException("Keyboard HID device not available")
 
-        val trimmed = keyLabel.trimEnd('\r')
-        if (trimmed.isEmpty()) return
+        val code = requireNotNull(HidSpec.keyCodeFor(keyLabel)) { "Unknown keyboard key." }
+        writeKeyboardTap(path, mods = 0x00, key = code, downHoldUs = keyDownHoldUs)
+        log.log("test", "Keyboard key=$keyLabel code=0x${Integer.toHexString(code)}")
+    }
 
-        val code = HidSpec.keyCodeFor(trimmed)
-        if (code != null) {
-            // Single key tap
-            writeKeyboardTap(path, mods = 0x00, key = code, downHoldUs = keyDownHoldUs)
-            log.log("test", "Keyboard key=$trimmed code=0x${Integer.toHexString(code)}")
-            return
+    @Synchronized
+    fun testKeyboardText(text: String, layout: Int, token: Int = keyboardInputToken()) {
+        check(statusRef.get().state == "ACTIVE") { "Gadget is not active." }
+        val path = checkNotNull(prefs.activeKeyboardDev) { "Keyboard HID device not available." }
+        val characters = KeyboardTextEncoder.encode(text, layout)
+        try {
+            for (batch in characters.chunked(maxTypedCharsPerBatch)) {
+                check(token == keyboardEpoch.get()) { "Text sending cancelled. Some text may already have been typed." }
+                val reports = KeyboardTextEncoder.reports(batch.flatten())
+                val delays = List(reports.size - 1) { index ->
+                    if (index % 2 == 1) keyDownHoldUs else interKeyDelayUs
+                }
+                writeKeyboardReportsWithDelays(path, reports, delays)
+            }
+        } catch (failure: Throwable) {
+            try { writeKeyboardReportsWithDelays(path, listOf(keyboardReport(0, 0)), emptyList()) }
+            catch (_: Throwable) {}
+            throw failure
         }
-
-        // Otherwise treat as text (batch typing)
-        typeText(path, trimmed)
-        val preview = if (trimmed.length <= 18) trimmed else trimmed.take(18) + "…"
-        log.log("test", "Keyboard text(len=${trimmed.length}) \"$preview\"")
+        log.log("test", "Typed ${text.length} characters using " + KeyboardLayout.getLayoutName(layout))
     }
 
     @Synchronized
@@ -324,12 +357,12 @@ class GadgetManager(
     }
 
     fun addFunction(gadgetDir: String, functionType: String): Boolean {
-        log.logError("usb", "Live USB function edits are disabled. Change the profile and re-arm.")
+        log.logError("usb", "Live USB function edits are disabled. Change the profile and re-enable.")
         return false
     }
 
     fun removeFunction(gadgetDir: String, functionName: String): Boolean {
-        log.logError("usb", "Live USB function edits are disabled. Change the profile and re-arm.")
+        log.logError("usb", "Live USB function edits are disabled. Change the profile and re-enable.")
         return false
     }
 
@@ -430,50 +463,6 @@ class GadgetManager(
         )
     }
 
-    private fun typeText(path: String, text: String) {
-        var idx = 0
-        while (idx < text.length) {
-            val end = min(text.length, idx + maxTypedCharsPerBatch)
-            val chunk = text.substring(idx, end)
-            typeTextChunk(path, chunk)
-            idx = end
-        }
-    }
-
-    private fun typeTextChunk(path: String, chunk: String) {
-        val strokes = ArrayList<HidSpec.KeyStroke>(chunk.length)
-        for (ch in chunk) {
-            val s = HidSpec.strokeForChar(ch)
-            if (s != null) {
-                strokes.add(s)
-            } else {
-                val c = if (ch.code in 32..126) ch.toString() else "U+${ch.code.toString(16)}"
-                log.log("kbd", "Skipping unsupported char: $c")
-            }
-        }
-        if (strokes.isEmpty()) return
-
-        val reports = ArrayList<ByteArray>(1 + strokes.size * 2)
-        val delays = ArrayList<Int>(strokes.size * 2)
-
-        // Start from "all keys up"
-        reports.add(keyboardReport(0x00, 0x00))
-
-        // Then for each keystroke: DOWN -> UP
-        for (stroke in strokes) {
-            reports.add(keyboardReport(stroke.mods, stroke.key))
-            reports.add(keyboardReport(0x00, 0x00))
-        }
-
-        // Delay list is (reports.size - 1)
-        for (i in 0 until (reports.size - 1)) {
-            val isDownReport = (i % 2 == 1) // 1,3,5... are DOWN
-            delays.add(if (isDownReport) keyDownHoldUs else interKeyDelayUs)
-        }
-
-        writeKeyboardReportsWithDelays(path, reports, delays)
-    }
-
     /**
      * Writes multiple HID keyboard reports in a single root exec.
      * The bounded child process owns its descriptor so a stalled host cannot retain it.
@@ -482,60 +471,8 @@ class GadgetManager(
         if (reports.isEmpty()) return
 
 
-        val usleepSnippet = """
-          USLP=""
-          if command -v toybox >/dev/null 2>&1 && toybox usleep 1 >/dev/null 2>&1; then
-            USLP="toybox usleep"
-          elif command -v usleep >/dev/null 2>&1; then
-            USLP="usleep"
-          elif command -v busybox >/dev/null 2>&1 && busybox usleep 1 >/dev/null 2>&1; then
-            USLP="busybox usleep"
-          fi
-        """.trimIndent()
-
-        fun toHexEsc(bytes: ByteArray): String {
-            return bytes.joinToString(separator = "") { b ->
-                val v = b.toInt() and 0xFF
-                String.format(Locale.US, "\\%03o", v)
-            }
-        }
-
-        val writes = StringBuilder()
-        for (i in reports.indices) {
-            val hex = toHexEsc(reports[i])
-            writes.append("printf '").append(hex).append("' >&").append(HID_KBD_FD).append("\n")
-            if (i != reports.lastIndex) {
-                val d = delaysUs.getOrNull(i) ?: 0
-                if (d > 0) {
-                    writes.append(
-                        """
-                          if [ -n "${'$'}USLP" ]; then
-                            ${'$'}USLP $d
-                          else
-                            sleep 0.01
-                          fi
-                        """.trimIndent()
-                    ).append("\n")
-                }
-            }
-        }
-
-        val openLocal = "exec $HID_KBD_FD> \"${'$'}P\""
-        val closeLocal = "exec $HID_KBD_FD>&-"
-
-        val script = """
-          set -e
-          P=${shQuote(path)}
-          test -c "${'$'}P"
-          $usleepSnippet
-          $openLocal
-
-          $writes
-
-          $closeLocal
-        """.trimIndent()
-
-        val r = root.exec("timeout 4 sh -c " + shQuote(script), timeoutSec = 6)
+        val script = KeyboardReportScript.build(path, reports, delaysUs)
+        val r = root.exec(KeyboardReportScript.bounded(script), timeoutSec = 11)
         if (!r.ok) {
           val detail = r.stderr.trim().ifEmpty { r.stdout.trim() }
           throw IllegalStateException(
@@ -545,7 +482,7 @@ class GadgetManager(
         }
     }
 
-    /** Bound writes so disconnecting the host cannot stall disarm indefinitely. */
+    /** Bound writes so disconnecting the host cannot stall disable indefinitely. */
     private fun writeMouseReport(path: String, bytes: ByteArray) {
         val octal = bytes.joinToString("") { String.format(Locale.US, "\\%03o", it.toInt() and 0xff) }
         val command = "test -c " + shQuote(path) + " && printf '" + octal + "' > " + shQuote(path)
@@ -596,6 +533,12 @@ class GadgetManager(
             context.stopService(Intent(context, GadgetForegroundService::class.java))
         } catch (_: Throwable) {
         }
+    }
+
+    private fun foreignUsbSession(): UsbPeerSession? {
+        val result = root.exec(UsbPeerSession.buildInventoryScript(), timeoutSec = 5, logOutput = false)
+        check(result.ok) { "Could not verify USB session ownership." }
+        return UsbPeerSession.parse(result.stdout).firstOrNull { it.owner != "gadgetfs" }
     }
 
     private fun setState(state: String, activeProfileId: String?, message: String?) {

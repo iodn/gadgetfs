@@ -1,8 +1,10 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../features/settings/settings_screen.dart';
+import '../features/settings/app_updates_screen.dart';
+import '../features/settings/about_screen.dart';
 import '../features/dashboard/dashboard_screen.dart';
 import '../features/diagnostics/diagnostics_screen.dart';
 import '../features/device_info/device_info_screen.dart';
@@ -53,6 +55,29 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             path: 'settings',
             name: 'settings',
             builder: (context, state) => const SettingsScreen(),
+            routes: [
+              GoRoute(
+                path: 'updates',
+                builder: (context, state) => const AppUpdatesScreen(),
+              ),
+              GoRoute(
+                path: 'about',
+                builder: (context, state) => const AboutScreen(
+                  repoUrl: SettingsScreen.repoUrl,
+                  issuesUrl: SettingsScreen.issuesUrl,
+                  liberapayUrl: SettingsScreen.liberapayUrl,
+                ),
+                routes: [
+                  GoRoute(
+                    path: 'licenses',
+                    builder: (context, state) => LicensePage(
+                      applicationName: 'GadgetFS',
+                      applicationVersion: state.extra as String?,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ),

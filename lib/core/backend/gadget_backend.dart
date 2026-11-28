@@ -20,7 +20,9 @@ class LogLine {
 
   factory LogLine.fromMap(Map<dynamic, dynamic> map) {
     return LogLine(
-      ts: DateTime.tryParse(map['ts']?.toString() ?? '') ?? DateTime.now(),
+      ts:
+          DateTime.tryParse(map['ts']?.toString() ?? '')?.toLocal() ??
+          DateTime.now(),
       tag: map['tag']?.toString() ?? 'log',
       message: map['message']?.toString() ?? '',
       level: map['level']?.toString() ?? 'I',
@@ -67,7 +69,9 @@ class LogLine {
         if (lb1 >= 0 && rb1 > lb1 && lb2 >= 0 && rb2 > lb2) {
           final lvl = line.substring(lb1 + 1, rb1).trim();
           if (lvl.isNotEmpty) {
-            level = lvl.length > 1 ? lvl.substring(0, 1).toUpperCase() : lvl.toUpperCase();
+            level = lvl.length > 1
+                ? lvl.substring(0, 1).toUpperCase()
+                : lvl.toUpperCase();
           }
           tag = line.substring(lb2 + 1, rb2).trim();
 
@@ -122,7 +126,17 @@ abstract class GadgetBackend {
   });
 
   Future<void> testKeyboardKey(String key);
+  Future<void> testKeyboardText(String text, {int layout = 0});
+  Future<void> cancelKeyboardInput();
   Future<void> testCtrlAltDel();
+
+  /// Dynamic function management
+  Future<bool> addFunction(String gadgetDir, String functionType);
+  Future<bool> removeFunction(String gadgetDir, String functionName);
+
+  /// Boot automation
+  Future<void> setBootProfile(Map<String, dynamic> profileJson);
+  Future<void> clearBootProfile({String? profileId});
 }
 
 /// Default backend implementation backed by Android platform channels.
@@ -130,9 +144,15 @@ class MethodChannelGadgetBackend implements GadgetBackend {
   MethodChannelGadgetBackend();
 
   // Must match Android MainActivity.kt channel names.
-  static const MethodChannel _methods = MethodChannel('org.kaijinlab.gadgetfs/gadget');
-  static const EventChannel _statusEvents = EventChannel('org.kaijinlab.gadgetfs/gadget_status');
-  static const EventChannel _logEvents = EventChannel('org.kaijinlab.gadgetfs/gadget_logs');
+  static const MethodChannel _methods = MethodChannel(
+    'org.kaijinlab.gadgetfs/gadget',
+  );
+  static const EventChannel _statusEvents = EventChannel(
+    'org.kaijinlab.gadgetfs/gadget_status',
+  );
+  static const EventChannel _logEvents = EventChannel(
+    'org.kaijinlab.gadgetfs/gadget_logs',
+  );
 
   Stream<GadgetStatus>? _statusStream;
   Stream<LogLine>? _logStream;
@@ -240,7 +260,50 @@ class MethodChannelGadgetBackend implements GadgetBackend {
   }
 
   @override
+  Future<void> testKeyboardText(String text, {int layout = 0}) async {
+    await _methods.invokeMethod<void>('testKeyboardText', {
+      'text': text,
+      'layout': layout,
+    });
+  }
+
+  @override
+  Future<void> cancelKeyboardInput() async {
+    await _methods.invokeMethod<void>('cancelKeyboardInput');
+  }
+
+  @override
   Future<void> testCtrlAltDel() async {
     await _methods.invokeMethod<void>('testCtrlAltDel');
+  }
+
+  @override
+  Future<bool> addFunction(String gadgetDir, String functionType) async {
+    final result = await _methods.invokeMethod<bool>('addFunction', {
+      'gadgetDir': gadgetDir,
+      'functionType': functionType,
+    });
+    return result ?? false;
+  }
+
+  @override
+  Future<bool> removeFunction(String gadgetDir, String functionName) async {
+    final result = await _methods.invokeMethod<bool>('removeFunction', {
+      'gadgetDir': gadgetDir,
+      'functionName': functionName,
+    });
+    return result ?? false;
+  }
+
+  @override
+  Future<void> setBootProfile(Map<String, dynamic> profileJson) async {
+    await _methods.invokeMethod<void>('setBootProfile', profileJson);
+  }
+
+  @override
+  Future<void> clearBootProfile({String? profileId}) async {
+    await _methods.invokeMethod<void>('clearBootProfile', {
+      'profileId': profileId,
+    });
   }
 }
